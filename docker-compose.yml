@@ -180,6 +180,8 @@ services:
     image: apache/nifi:${NIFI_VERSION}
     environment:
       - NIFI_WEB_HTTPS_PORT=8443
+      - NIFI_WEB_HTTPS_HOST=0.0.0.0            # bind all interfaces (else only container-hostname iface)
+      - NIFI_WEB_PROXY_HOST=127.0.0.1:8443,localhost:8443   # allow browser/host-header via loopback
       - SINGLE_USER_CREDENTIALS_USERNAME=${NIFI_USERNAME}
       - SINGLE_USER_CREDENTIALS_PASSWORD=${NIFI_PASSWORD}
       - NIFI_JVM_HEAP_INIT=${NIFI_HEAP}
@@ -193,7 +195,7 @@ services:
     ports:
       - "${BIND_ADDR}:${NIFI_WEB_PORT}:8443"
     healthcheck:
-      test: ["CMD-SHELL","curl -ksf https://localhost:8443/nifi-api/system-diagnostics >/dev/null || exit 1"]
+      test: ["CMD-SHELL","curl -ksf https://localhost:8443/nifi/ >/dev/null || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 10
