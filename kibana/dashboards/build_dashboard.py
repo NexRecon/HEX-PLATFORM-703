@@ -13,7 +13,8 @@ OUT = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(__file_
 
 
 def viz(vid, title, vis_state, query="", filters=None):
-    ss = {"query": {"query": query, "language": "kuery"}, "filter": filters or []}
+    ss = {"query": {"query": query, "language": "kuery"}, "filter": filters or [],
+          "indexRefName": "kibanaSavedObjectMeta.searchSourceJSON.index"}
     return {
         "id": vid,
         "type": "visualization",
