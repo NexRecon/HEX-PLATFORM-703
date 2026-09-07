@@ -1,0 +1,14 @@
+# ============================================================
+# TI profile override — OpenCTI + RabbitMQ + MISP
+# Populated in STEP 7. HEAVY (+9-12 GB). Run with core, and
+# make sure the SOC profile is stopped first (16 GB limit).
+#
+# Usage (later):
+#   docker compose -f docker-compose.yml -f compose/docker-compose.ti.yml up -d
+# ============================================================
+name: osint-lab
+
+# Placeholder — real services (opencti, opencti-worker, connector-*,
+# rabbitmq, misp-core, misp-db) are defined in STEP 7 so we can bring
+# them up and verify one at a time.
+services: {}
