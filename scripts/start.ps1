@@ -9,7 +9,8 @@ switch ($Profile) {
   "core" { $files = @("-f","docker-compose.yml") }
   "ti"   { $files = @("-f","docker-compose.yml","-f","compose/docker-compose.ti.yml") }
   "soc"  { $files = @("-f","docker-compose.yml","-f","compose/docker-compose.soc.yml") }
-  default { Write-Host "Unknown profile '$Profile' (use core|ti|soc)" -ForegroundColor Red; exit 1 }
+  "misp" { $files = @("-f","docker-compose.yml","-f","compose/docker-compose.misp.yml") }
+  default { Write-Host "Unknown profile '$Profile' (use core|ti|soc|misp)" -ForegroundColor Red; exit 1 }
 }
 Write-Host "Starting profile: $Profile" -ForegroundColor Cyan
 docker compose @files up -d

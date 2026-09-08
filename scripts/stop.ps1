@@ -8,8 +8,9 @@ switch ($Profile) {
   "core" { docker compose -f docker-compose.yml stop }
   "ti"   { docker compose -f docker-compose.yml -f compose/docker-compose.ti.yml stop }
   "soc"  { docker compose -f docker-compose.yml -f compose/docker-compose.soc.yml stop }
-  "all"  { docker compose -f docker-compose.yml -f compose/docker-compose.ti.yml -f compose/docker-compose.soc.yml down }
-  default { Write-Host "Unknown '$Profile' (use core|ti|soc|all)" -ForegroundColor Red; exit 1 }
+  "misp" { docker compose -f docker-compose.yml -f compose/docker-compose.misp.yml stop }
+  "all"  { docker compose -f docker-compose.yml -f compose/docker-compose.ti.yml -f compose/docker-compose.soc.yml -f compose/docker-compose.misp.yml down }
+  default { Write-Host "Unknown '$Profile' (use core|ti|soc|misp|all)" -ForegroundColor Red; exit 1 }
 }
 Write-Host "Stopped: $Profile" -ForegroundColor Green
 
