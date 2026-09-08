@@ -56,3 +56,7 @@ venv/
 
 # --- Docker ---
 *.pid
+
+# --- Wazuh generated TLS certs (private keys) + downloaded tool ---
+wazuh/single-node/config/wazuh_indexer_ssl_certs/
+wazuh/single-node/wazuh-certs-tool.sh
