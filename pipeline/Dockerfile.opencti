@@ -1,0 +1,11 @@
+# OpenCTI seeder image (pycti). Build from project root:
+#   docker build -t osint-opencti-seed -f pipeline/Dockerfile.opencti .
+FROM python:3.12-slim
+WORKDIR /app
+# pycti's python-magic needs the native libmagic library
+RUN apt-get update && apt-get install -y --no-install-recommends libmagic1 \
+    && rm -rf /var/lib/apt/lists/*
+COPY pipeline/opencti_requirements.txt /app/opencti_requirements.txt
+RUN pip install --no-cache-dir -r opencti_requirements.txt
+COPY pipeline/opencti_seed.py /app/opencti_seed.py
+ENTRYPOINT ["python", "opencti_seed.py"]
