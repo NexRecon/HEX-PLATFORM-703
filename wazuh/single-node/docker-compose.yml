@@ -12,7 +12,7 @@ services:
   wazuh.manager:
     image: wazuh/wazuh-manager:4.9.0
     hostname: wazuh.manager
-    restart: always
+    restart: "no"    # lab: no auto-start after host reboot (start with scripts/wazuh_up.ps1)
     mem_limit: 1g
     ulimits:
       memlock: { soft: -1, hard: -1 }
@@ -49,7 +49,7 @@ services:
   wazuh.indexer:
     image: wazuh/wazuh-indexer:4.9.0
     hostname: wazuh.indexer
-    restart: always
+    restart: "no"    # lab: no auto-start after host reboot (start with scripts/wazuh_up.ps1)
     mem_limit: 2g
     environment:
       - "OPENSEARCH_JAVA_OPTS=-Xms1g -Xmx1g"
@@ -69,7 +69,7 @@ services:
   wazuh.dashboard:
     image: wazuh/wazuh-dashboard:4.9.0
     hostname: wazuh.dashboard
-    restart: always
+    restart: "no"    # lab: no auto-start after host reboot (start with scripts/wazuh_up.ps1)
     mem_limit: 1g
     ports:
       - "127.0.0.1:8444:5601"        # lab: loopback only, distinct from MISP/NiFi 8443

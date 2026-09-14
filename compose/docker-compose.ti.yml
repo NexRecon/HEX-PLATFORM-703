@@ -29,7 +29,7 @@ services:
       retries: 10
       start_period: 40s
     networks: [backend]
-    restart: unless-stopped
+    restart: "no"    # heavy profile: no auto-start after host reboot
 
   opencti:
     image: opencti/platform:${OPENCTI_VERSION}
@@ -76,7 +76,7 @@ services:
       minio:         { condition: service_healthy }
       rabbitmq:      { condition: service_healthy }
     networks: [backend, frontend]
-    restart: unless-stopped
+    restart: "no"    # heavy profile: no auto-start after host reboot
 
   opencti-worker:
     image: opencti/worker:${OPENCTI_VERSION}
@@ -88,7 +88,7 @@ services:
     depends_on:
       opencti: { condition: service_started }
     networks: [backend]
-    restart: unless-stopped
+    restart: "no"    # heavy profile: no auto-start after host reboot
 
 volumes:
   rabbitmq_data:

@@ -35,7 +35,7 @@ services:
       timeout: 5s
       retries: 10
     networks: [misp]
-    restart: unless-stopped
+    restart: "no"    # heavy profile: no auto-start after host reboot
 
   misp-db:
     image: mariadb:10.11
@@ -55,7 +55,7 @@ services:
       retries: 15
       start_period: 60s
     networks: [misp]
-    restart: unless-stopped
+    restart: "no"    # heavy profile: no auto-start after host reboot
 
   misp-core:
     image: ghcr.io/misp/misp-docker/misp-core:v2.5.45
@@ -86,4 +86,4 @@ services:
       - misp_ssl:/etc/nginx/certs
       - misp_gnupg:/var/www/MISP/.gnupg
     networks: [misp, frontend]
-    restart: unless-stopped
+    restart: "no"    # heavy profile: no auto-start after host reboot
