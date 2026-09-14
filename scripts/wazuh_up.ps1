@@ -4,8 +4,10 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $wz = Join-Path $root "wazuh\single-node"
 
-Write-Host "Stopping OpenCTI + MISP to free RAM ..." -ForegroundColor Cyan
-docker stop osint-lab-opencti-worker-1 osint-lab-opencti-1 osint-lab-rabbitmq-1 osint-lab-misp-core-1 osint-lab-misp-db-1 osint-lab-misp-redis-1 2>$null | Out-Null
+Write-Host "Stopping OpenCTI + MISP (if running) to free RAM ..." -ForegroundColor Cyan
+# Stop only what is running. No 2> redirection: under PS 5.1 with Stop it throws.
+$heavy = @(docker ps --format "{{.Names}}" | Where-Object { $_ -match '^osint-lab-(opencti|opencti-worker|rabbitmq|misp-core|misp-db|misp-redis)-1$' })
+if ($heavy.Count -gt 0) { $null = docker stop $heavy }
 
 Set-Location $wz
 if (-not (Test-Path "config\wazuh_indexer_ssl_certs\root-ca.pem")) {

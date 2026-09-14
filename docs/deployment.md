@@ -1,54 +1,88 @@
 # Deployment (Phase 1 — Local Lab)
 
-## Profile matrix (16 GB RAM constraint)
+## Host baseline
 
-| Profile | Services | ~RAM | Run with |
-|---|---|---|---|
-| `core` | ES, Kibana, Mongo, MinIO, Redis, NiFi, Mock | 7–9 GB | always |
-| `ti` | OpenCTI (+worker+connectors), RabbitMQ, MISP (+DB) | +9–12 GB | `core` only (stop `soc`) |
-| `soc` | Wazuh indexer + manager + dashboard | +5–6 GB | `core` only (stop `ti`) |
-| `full` | everything | 22 GB+ | ❌ server phase only |
-
-**Rule on 16 GB:** `core` + **one** of {`ti`, `soc`} at a time.
-
-## WSL2 memory limit (recommended)
-
-Create `C:\Users\<you>\.wslconfig`:
+- Windows 11 Pro, WSL2, Docker Desktop, Windows PowerShell 5.1.
+- 16 GB RAM. WSL2 is capped in `C:\Users\<you>\.wslconfig`:
 
 ```ini
 [wsl2]
-memory=12GB
-processors=8
+memory=10GB
+processors=12
 swap=8GB
 ```
 
-Then `wsl --shutdown` and restart Docker Desktop. This caps the Linux VM so
-Windows stays responsive.
+After editing it: quit Docker Desktop, run `wsl --shutdown`, then start Docker Desktop again.
+Elasticsearch needs `vm.max_map_count >= 262144`; Docker Desktop already sets 1048576.
 
-## Bring-up order
+## Stacks
 
-1. `core` → verify health (STEP 4).
-2. Seed synthetic data (STEP 6).
-3. `ti` → connect MISP↔OpenCTI (STEP 7–8).
-4. `soc` → Wazuh dashboards + alerts (STEP 9–11).
+On 16 GB, run **core plus one heavy stack** at a time.
 
-## Ports (all bound to 127.0.0.1)
+| Stack | Containers | RAM (idle, measured) | Start | Stop |
+|---|---|---|---|---|
+| core | Elasticsearch, Kibana, MongoDB, MinIO, Redis, NiFi, mock collector | ~3.9 GB | `.\scripts\start.ps1 core` | `.\scripts\stop.ps1 core` |
+| ti | OpenCTI, worker, RabbitMQ (reuses core Elasticsearch, Redis, MinIO) | ~0.7 GB, more during first boot | `.\scripts\start.ps1 ti` | `.\scripts\stop.ps1 ti` |
+| misp | MISP core, MariaDB, Valkey | ~0.7 GB, more during first boot | `.\scripts\start.ps1 misp` | `.\scripts\stop.ps1 misp` |
+| wazuh | Wazuh indexer, manager, dashboard (`wazuh/single-node`, compose project `wazuh-lab`) | ~2.0 GB | `.\scripts\start.ps1 wazuh` | `.\scripts\stop.ps1 wazuh` |
 
-| Service | Port |
-|---|---|
-| Elasticsearch | 9200 |
-| Kibana | 5601 |
-| MongoDB | 27017 |
-| MinIO API / Console | 9000 / 9001 |
-| NiFi | 8443 |
-| OpenCTI | 8080 |
-| MISP | 8443 |
-| Wazuh Dashboard | 443 |
+- `stop.ps1 ti` and `stop.ps1 misp` stop only that stack; core keeps running.
+- `stop.ps1 all` stops every lab container, Wazuh included. Nothing is deleted.
+- `stop.ps1 <stack> -DryRun` shows what would be stopped.
+- Starting Wazuh stops OpenCTI and MISP first to free memory.
+
+Measured on 2026-09-14 with every stack up at once: about 7.3 GB of container memory,
+7.5 of 9.7 GB used inside WSL and about 1 GB in swap. It runs, but that is the ceiling.
+
+## After a host reboot
+
+Only **core** starts by itself (`restart: unless-stopped`).
+OpenCTI, MISP and Wazuh use `restart: "no"`; start the one you need.
+
+Before this was changed, every stack came back at once after a reboot, memory ran into swap,
+and MISP took port 8443 before NiFi could bind it.
+
+## Bring-up order on a fresh machine
+
+1. `.\scripts\install.ps1` creates `.env` with generated secrets.
+2. `.\scripts\start.ps1 core`, then wait until `.\scripts\healthcheck.ps1` shows healthy.
+3. `.\scripts\seed_data.ps1` loads the synthetic IOCs into Elasticsearch, MongoDB and MinIO.
+4. `.\scripts\build_dashboard.ps1` imports the Kibana dashboard.
+5. `.\scripts\start.ps1 ti`, then `.\scripts\opencti_seed.ps1` for the OpenCTI example graph.
+6. `.\scripts\start.ps1 misp`, then `.\scripts\misp_seed.ps1` for the MISP example event.
+7. `.\scripts\start.ps1 wazuh` generates the TLS certificates on first run and starts Wazuh.
+
+## Ports (host side, bound to 127.0.0.1 only)
+
+| Service | Host port | Notes |
+|---|---|---|
+| Kibana | 5601 | http |
+| MinIO API / Console | 9000 / 9001 | http |
+| NiFi | 8445 | https (container listens on 8443) |
+| OpenCTI | 8080 | http, `ti` stack |
+| MISP | 8443 | https, `misp` stack |
+| Wazuh Dashboard | 8444 | https, `wazuh/single-node` |
+| Wazuh API | 55000 | https |
+| Elasticsearch, MongoDB, Redis, RabbitMQ | none | internal Docker networks only |
 
 ## Compose files
 
-- `docker-compose.yml` — core.
-- `compose/docker-compose.ti.yml` — OpenCTI + MISP override.
-- `compose/docker-compose.soc.yml` — Wazuh override.
+- `docker-compose.yml`: core.
+- `compose/docker-compose.ti.yml`: OpenCTI, worker, RabbitMQ.
+- `compose/docker-compose.misp.yml`: MISP core, MariaDB, Valkey.
+- `wazuh/single-node/docker-compose.yml`: Wazuh, a separate compose project (`wazuh-lab`).
+- `compose/docker-compose.soc.yml`: empty placeholder, kept for compatibility.
 
-Validate without running: `docker compose config`.
+Validate without starting anything:
+
+```powershell
+docker compose -f docker-compose.yml -f compose/docker-compose.ti.yml -f compose/docker-compose.misp.yml config --quiet
+docker compose -f wazuh/single-node/docker-compose.yml config --quiet
+```
+
+## Lab-specific Wazuh settings
+
+- Vulnerability detection is **disabled** in `wazuh/single-node/config/wazuh_cluster/wazuh_manager.conf`.
+  No agents are enrolled, and the feed download fails inside the container, which had left
+  about 38 GB of partial data in the `wazuh-lab_wazuh_queue` volume.
+- The dashboard login is the Wazuh demo password. Change it before any shared use.

@@ -1,16 +1,46 @@
-﻿# stop.ps1 - stop a profile or everything.  Usage: .\scripts\stop.ps1 [core|ti|soc|all]
-param([string]$Profile = "core")
+# stop.ps1 - stop a lab stack. Containers and volumes are kept.
+# Usage: .\scripts\stop.ps1 [core|ti|misp|wazuh|all] [-DryRun]
+#   ti, misp  stop ONLY that stack; core keeps running
+#   core      stop core (stop ti and misp first, they use it)
+#   wazuh     stop Wazuh
+#   all       stop every lab container, Wazuh included
+# -DryRun prints what would be stopped without stopping anything.
+param(
+  [string]$Stack = "core",
+  [switch]$DryRun
+)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-switch ($Profile) {
-  "core" { docker compose -f docker-compose.yml stop }
-  "ti"   { docker compose -f docker-compose.yml -f compose/docker-compose.ti.yml stop }
-  "soc"  { docker compose -f docker-compose.yml -f compose/docker-compose.soc.yml stop }
-  "misp" { docker compose -f docker-compose.yml -f compose/docker-compose.misp.yml stop }
-  "all"  { docker compose -f docker-compose.yml -f compose/docker-compose.ti.yml -f compose/docker-compose.soc.yml -f compose/docker-compose.misp.yml down }
-  default { Write-Host "Unknown '$Profile' (use core|ti|soc|misp|all)" -ForegroundColor Red; exit 1 }
+function Invoke-Step([string]$label, [scriptblock]$action) {
+  if ($DryRun) { Write-Host "[dry-run] would $label" -ForegroundColor Yellow }
+  else { & $action }
 }
-Write-Host "Stopped: $Profile" -ForegroundColor Green
 
+# Services defined by an override file but not by the core file
+function Get-StackServices([string]$override) {
+  $base = @(docker compose -f docker-compose.yml config --services)
+  $all  = @(docker compose -f docker-compose.yml -f $override config --services)
+  return @($all | Where-Object { $base -notcontains $_ })
+}
+
+switch ($Stack) {
+  "core" {
+    Invoke-Step "stop core services" { docker compose -f docker-compose.yml stop }
+  }
+  { $_ -eq "ti" -or $_ -eq "misp" } {
+    $override = "compose/docker-compose.$Stack.yml"
+    $services = Get-StackServices $override
+    Invoke-Step "stop $Stack services: $($services -join ', ')" { docker compose -f docker-compose.yml -f $override stop $services }
+  }
+  { $_ -eq "wazuh" -or $_ -eq "soc" } {
+    Invoke-Step "stop Wazuh (scripts\wazuh_down.ps1)" { & (Join-Path $root "scripts\wazuh_down.ps1") }
+  }
+  "all" {
+    Invoke-Step "stop every osint-lab service" { docker compose -f docker-compose.yml -f compose/docker-compose.ti.yml -f compose/docker-compose.misp.yml stop }
+    Invoke-Step "stop Wazuh (scripts\wazuh_down.ps1)" { & (Join-Path $root "scripts\wazuh_down.ps1") }
+  }
+  default { Write-Host "Unknown stack '$Stack' (use core|ti|misp|wazuh|all)" -ForegroundColor Red; exit 1 }
+}
+if (-not $DryRun) { Write-Host "Stopped: $Stack" -ForegroundColor Green }

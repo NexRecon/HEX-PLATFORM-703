@@ -84,16 +84,22 @@ cd osint-threat-platform
 ## 6. Starting the Lab
 
 ```powershell
-.\scripts\start.ps1 core          # core storage + NiFi + Kibana + mock
-.\scripts\start.ps1 ti            # + OpenCTI + MISP   (stop soc first)
-.\scripts\start.ps1 soc           # + Wazuh            (stop ti first)
+.\scripts\start.ps1 core          # storage + NiFi + Kibana + mock collector
+.\scripts\start.ps1 ti            # + OpenCTI   (one heavy stack at a time)
+.\scripts\start.ps1 misp          # + MISP
+.\scripts\start.ps1 wazuh         # Wazuh (stops OpenCTI and MISP first)
 ```
+
+After a host reboot only `core` comes back by itself. Details: [docs/deployment.md](docs/deployment.md).
 
 ## 7. Stopping the Lab
 
 ```powershell
-.\scripts\stop.ps1 core           # stop one profile
-.\scripts\stop.ps1 all            # stop everything
+.\scripts\stop.ps1 ti             # stop only OpenCTI (core keeps running)
+.\scripts\stop.ps1 misp           # stop only MISP
+.\scripts\stop.ps1 wazuh          # stop Wazuh
+.\scripts\stop.ps1 all            # stop everything; nothing is deleted
+.\scripts\stop.ps1 ti -DryRun     # show what would be stopped
 ```
 
 ## 8. Data Flow
@@ -104,12 +110,12 @@ cd osint-threat-platform
 
 | Service | URL (local) |
 |---|---|
-| Kibana | https://127.0.0.1:5601 |
-| NiFi | https://127.0.0.1:8443/nifi |
+| Kibana | http://127.0.0.1:5601 |
+| NiFi | https://127.0.0.1:8445/nifi |
 | MinIO Console | http://127.0.0.1:9001 |
 | OpenCTI | http://127.0.0.1:8080 |
 | MISP | https://127.0.0.1:8443 |
-| Wazuh | https://127.0.0.1:443 |
+| Wazuh | https://127.0.0.1:8444 |
 
 ## 10. Threat Intelligence Workflow
 
@@ -123,8 +129,18 @@ See [docs/troubleshooting.md](docs/troubleshooting.md).
 ## 12. Backup / Restore
 
 ```powershell
-.\scripts\backup.ps1              # snapshots volumes + ES/Mongo dumps → backups/
+.\scripts\backup.ps1 -Cold                           # consistent: stops lab containers, backs up, starts them again
+.\scripts\backup.ps1                                 # hot: services keep running
+.\scripts\restore.ps1 -From <folder> -Verify         # safe: extracts into temporary volumes and compares
+.\scripts\restore.ps1 -From <folder> -Verify -Force  # verify first, then overwrite live volumes
 ```
+
+- Every `osint-lab_*` and `wazuh-lab_*` volume is saved as `tar.gz`, with a sha256 per archive in `manifest.json`.
+- The backup includes `.env` (use `-NoEnv` to leave it out) and the Wazuh TLS private keys. Keep it private; `backups/` is git-ignored.
+- Wazuh's re-downloadable vulnerability feed cache is skipped.
+- A hot backup of a running database can be inconsistent. Use `-Cold` for a backup you plan to restore from.
+- `-Force` is destructive, but a damaged archive is refused before anything is touched.
+- Tested: after a restore, a damaged volume matched the original exactly (content, sizes, owners), and a modified archive was refused.
 
 ## 13. Security Considerations
 
