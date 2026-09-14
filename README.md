@@ -138,6 +138,7 @@ See [docs/troubleshooting.md](docs/troubleshooting.md).
 - Every `osint-lab_*` and `wazuh-lab_*` volume is saved as `tar.gz`, with a sha256 per archive in `manifest.json`.
 - The backup includes `.env` (use `-NoEnv` to leave it out) and the Wazuh TLS private keys. Keep it private; `backups/` is git-ignored.
 - Wazuh's re-downloadable vulnerability feed cache is skipped.
+- `tar: ... socket ignored` lines during a backup are expected: Unix sockets (gpg-agent, Wazuh runtime sockets) are recreated by the services and are not backed up.
 - A hot backup of a running database can be inconsistent. Use `-Cold` for a backup you plan to restore from.
 - `-Force` is destructive, but a damaged archive is refused before anything is touched.
 - Tested: after a restore, a damaged volume matched the original exactly (content, sizes, owners), and a modified archive was refused.
