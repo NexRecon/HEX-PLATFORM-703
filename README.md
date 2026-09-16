@@ -87,8 +87,12 @@ cd osint-threat-platform
 .\scripts\start.ps1 core          # storage + NiFi + Kibana + mock collector
 .\scripts\start.ps1 ti            # + OpenCTI   (one heavy stack at a time)
 .\scripts\start.ps1 misp          # + MISP
+.\scripts\start.ps1 sync          # MISP + OpenCTI + the MISP->OpenCTI connector
 .\scripts\start.ps1 wazuh         # Wazuh (stops OpenCTI and MISP first)
 ```
+
+`sync` is the one profile that needs **both** heavy stacks at once, so stop Wazuh
+before running it (`.\scripts\stop.ps1 wazuh`).
 
 After a host reboot only `core` comes back by itself. Details: [docs/deployment.md](docs/deployment.md).
 
@@ -97,6 +101,7 @@ After a host reboot only `core` comes back by itself. Details: [docs/deployment.
 ```powershell
 .\scripts\stop.ps1 ti             # stop only OpenCTI (core keeps running)
 .\scripts\stop.ps1 misp           # stop only MISP
+.\scripts\stop.ps1 sync           # stop only the connector; MISP and OpenCTI stay up
 .\scripts\stop.ps1 wazuh          # stop Wazuh
 .\scripts\stop.ps1 all            # stop everything; nothing is deleted
 .\scripts\stop.ps1 ti -DryRun     # show what would be stopped
@@ -121,6 +126,20 @@ After a host reboot only `core` comes back by itself. Details: [docs/deployment.
 
 Threat Actor → Campaign → Malware → Infrastructure → Indicator → Attack Pattern (ATT&CK).
 Worked example is seeded in STEP 7. See [docs/architecture.md](docs/architecture.md).
+
+### MISP → OpenCTI sync
+
+The `sync` profile runs the official `opencti/connector-misp`. Every 5 minutes it
+polls MISP over the internal network (`https://misp-core`, self-signed cert, so
+`MISP_SSL_VERIFY=false`) and pushes each event into OpenCTI as a **Report**, with
+its attributes as **Indicators** + **Observables** and its MISP tags as labels.
+
+Lab events are unpublished and use distribution 0 (org only), so the connector is
+configured with `MISP_IMPORT_ONLY_PUBLISHED=false` and
+`MISP_IMPORT_DISTRIBUTION_LEVELS=0,1,2,3` — with the defaults nothing is imported.
+
+Verified run: the seeded `LAB-CAMPAIGN-001` event (7 attributes) produced 1 Report,
+7 Indicators and 7 Observables (Domain-Name, IPv4-Addr, Url, StixFile ×2, Email-Addr).
 
 ## 11. Troubleshooting
 

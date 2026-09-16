@@ -3,8 +3,10 @@
 #   core   Elasticsearch, Kibana, MongoDB, MinIO, Redis, NiFi, mock collector
 #   ti     core + OpenCTI (worker, RabbitMQ)
 #   misp   core + MISP (MariaDB, Valkey)
+#   sync   core + OpenCTI + MISP + the MISP->OpenCTI connector (both heavy stacks)
 #   wazuh  Wazuh indexer, manager, dashboard (stops OpenCTI and MISP first to free RAM)
-# On a 16 GB host, run core plus ONE heavy stack at a time.
+# On a 16 GB host, run core plus ONE heavy stack at a time. `sync` is the
+# exception: it needs MISP and OpenCTI together, so stop Wazuh before it.
 param([string]$Stack = "core")
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -20,7 +22,8 @@ switch ($Stack) {
   "core" { $files = @("-f", "docker-compose.yml"); $others = $null }
   "ti"   { $files = @("-f", "docker-compose.yml", "-f", "compose/docker-compose.ti.yml"); $others = '^(osint-lab-misp-core-1|wazuh-lab-)' }
   "misp" { $files = @("-f", "docker-compose.yml", "-f", "compose/docker-compose.misp.yml"); $others = '^(osint-lab-opencti-1|wazuh-lab-)' }
-  default { Write-Host "Unknown stack '$Stack' (use core|ti|misp|wazuh)" -ForegroundColor Red; exit 1 }
+  "sync" { $files = @("-f", "docker-compose.yml", "-f", "compose/docker-compose.ti.yml", "-f", "compose/docker-compose.misp.yml", "-f", "compose/docker-compose.sync.yml"); $others = '^wazuh-lab-' }
+  default { Write-Host "Unknown stack '$Stack' (use core|ti|misp|sync|wazuh)" -ForegroundColor Red; exit 1 }
 }
 
 if ($others) {

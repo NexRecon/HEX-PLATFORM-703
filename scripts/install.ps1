@@ -24,6 +24,8 @@ $out = Get-Content $example | ForEach-Object {
     switch -Regex ($key) {
       'ENCRYPTION_KEY'    { "$key=$(New-Secret 48)"; break }
       'ADMIN_TOKEN'       { "$key=$(New-Uuid)"; break }
+      '^CONNECTOR_.*_ID$' { "$key=$(New-Uuid)"; break }
+      'MISP_ADMIN_KEY'    { "$key=$(New-Secret 40)"; break }   # MISP API keys are 40 chars
       default             { "$key=$(New-Secret 24)" }
     }
   } else { $line }
