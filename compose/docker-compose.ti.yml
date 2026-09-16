@@ -70,6 +70,13 @@ services:
     mem_limit: 2g
     ports:
       - "${BIND_ADDR}:${OPENCTI_PORT}:8080"
+    healthcheck:
+      # GET / serves the UI once the API is really up; /graphql rejects GET and /health needs a key
+      test: ["CMD-SHELL", "node -e \"require('http').get('http://localhost:8080/', r => process.exit(r.statusCode < 400 ? 0 : 1)).on('error', () => process.exit(1))\""]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 60s
     depends_on:
       elasticsearch: { condition: service_healthy }
       redis:         { condition: service_healthy }
@@ -86,7 +93,7 @@ services:
       - WORKER_LOG_LEVEL=error
     mem_limit: 512m
     depends_on:
-      opencti: { condition: service_started }
+      opencti: { condition: service_healthy }   # wait for the API, not just the process (it died on a startup race)
     networks: [backend]
     restart: "no"    # heavy profile: no auto-start after host reboot
 
