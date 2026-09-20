@@ -22,6 +22,7 @@ networks:
 
 # ---------------- volumes ----------------
 volumes:
+  mock_spool:
   es_data:
   mongo_data:
   minio_data:
@@ -119,7 +120,7 @@ services:
       timeout: 10s
       retries: 10
       start_period: 30s
-    networks: [backend]
+    networks: [backend, collection]
     restart: unless-stopped
 
   minio:
@@ -140,7 +141,7 @@ services:
       timeout: 10s
       retries: 10
       start_period: 20s
-    networks: [backend, frontend]
+    networks: [backend, frontend, collection]
     restart: unless-stopped
 
   # one-shot: create buckets
@@ -205,19 +206,25 @@ services:
 
   # ======================= COLLECTION =======================
   # Mock collector — Phase 1 replacement for TorBot/Ahmia/RSS.
-  # Real logic added in STEP 5; here it just idles safely.
+  # Synthetic only: reads data/synthetic/*.json or generates locally, then hands
+  # every cycle to ingestion.Gateway. No network egress, no scraping.
   mock-collector:
-    image: python:3.12-slim
-    working_dir: /app
+    build:
+      context: .
+      dockerfile: collectors/mock/Dockerfile
+    image: osint-mock-collector:latest
     volumes:
-      - ./collectors/mock:/app:ro
       - ./data/synthetic:/data/synthetic:ro
+      - mock_spool:/var/spool/ingest      # survives restarts if MinIO is down
     environment:
       - MINIO_ENDPOINT=minio:9000
       - MINIO_ROOT_USER=${MINIO_ROOT_USER}
       - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD}
       - MONGO_URI=mongodb://${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}@mongodb:27017
-    command: ["sh","-c","echo 'mock-collector idle (STEP 5 adds logic)'; tail -f /dev/null"]
+      - MONGO_DB=${MONGO_DB}
+      - INGEST_SPOOL_DIR=/var/spool/ingest
+      - MOCK_INTERVAL_SECONDS=${MOCK_INTERVAL_SECONDS:-300}
+      - MOCK_BATCH_COUNT=${MOCK_BATCH_COUNT:-40}
     mem_limit: 256m
     depends_on:
       minio: { condition: service_healthy }
