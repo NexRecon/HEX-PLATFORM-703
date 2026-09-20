@@ -109,7 +109,24 @@ After a host reboot only `core` comes back by itself. Details: [docs/deployment.
 
 ## 8. Data Flow
 
-`Mock → MinIO(raw) → NiFi(parse→normalize→validate→IOC→dedup→enrich) → ES + Mongo + MinIO(normalized) → MISP → OpenCTI → Kibana/Wazuh`
+```
+collector -> ingestion gateway -> MinIO raw-data -> NiFi -> Elasticsearch + MongoDB
+                                                      |                       |
+                                                      +-> dead-letter/        +-> MISP -> OpenCTI -> Kibana / Wazuh
+                                                      +-> parked/
+```
+
+The collectors hand their output to the ingestion layer, which wraps it in an
+event envelope (raw record kept verbatim) and writes it to MinIO. NiFi lists
+that bucket, validates, routes by `data_type`, deduplicates on a deterministic
+`event_id` and stores the result. Failures go to `dead-letter/` and are
+replayable. See [ingestion/README.md](ingestion/README.md).
+
+Deploy or rebuild the NiFi flow with:
+
+```powershell
+.\scripts\nifi_deploy.ps1
+```
 
 ## 9. Dashboards
 

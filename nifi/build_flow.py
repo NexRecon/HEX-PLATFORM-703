@@ -1,0 +1,372 @@
+"""Deploy the OSINT ingestion flow into NiFi over the REST API.
+
+Idempotent: an existing process group with the same name is removed and
+rebuilt, so this is the single source of truth for the flow rather than
+whatever someone last dragged onto the canvas.
+
+  python nifi/build_flow.py            # build and start
+  python nifi/build_flow.py --stop     # stop only
+  python nifi/build_flow.py --delete   # remove the group
+
+Reads NIFI_*/MINIO_*/ELASTIC_*/MONGO_* from .env. Nothing is hardcoded.
+"""
+import argparse
+import json
+import os
+import ssl
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+ssl._create_default_https_context = ssl._create_unverified_context
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PG_NAME = "OSINT Ingestion"
+
+RAW_BUCKET = "raw-data"
+S3_REGION = "us-east-1"          # MinIO ignores it, the AWS client still demands one
+ES_INDEX = "ti-observables"
+MONGO_COLLECTION = "ingest_events"
+
+
+def load_env():
+    env = {}
+    with open(os.path.join(ROOT, ".env"), encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if "=" in line and not line.startswith("#"):
+                k, v = line.split("=", 1)
+                env[k.strip()] = v.strip()
+    return env
+
+
+ENV = load_env()
+BASE = f"https://127.0.0.1:{ENV['NIFI_WEB_PORT']}/nifi-api"
+_TOKEN = None
+
+
+def call(method, path, body=None):
+    global _TOKEN
+    if _TOKEN is None:
+        d = urllib.parse.urlencode({"username": ENV["NIFI_USERNAME"],
+                                    "password": ENV["NIFI_PASSWORD"]}).encode()
+        _TOKEN = urllib.request.urlopen(BASE + "/access/token", d).read().decode()
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(BASE + path, data=data, method=method,
+                                 headers={"Authorization": "Bearer " + _TOKEN,
+                                          "Content-Type": "application/json"})
+    try:
+        raw = urllib.request.urlopen(req).read().decode()
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"{method} {path} -> {e.code}: {e.read().decode()[:400]}") from None
+    return json.loads(raw) if raw else {}
+
+
+get, post, put, delete = (lambda p: call("GET", p),
+                          lambda p, b: call("POST", p, b),
+                          lambda p, b: call("PUT", p, b),
+                          lambda p: call("DELETE", p))
+
+
+# --------------------------------------------------------------------------
+# flow definition
+# --------------------------------------------------------------------------
+
+def s3_common(creds_id):
+    return {"Region": S3_REGION,
+            "Endpoint Override URL": f"http://{ENV.get('MINIO_ENDPOINT', 'minio:9000')}",
+            "AWS Credentials Provider service": creds_id}
+
+
+def processors(creds_id, es_id):
+    """(key, type, name, position, properties, scheduling, auto-terminate)"""
+    s3 = s3_common(creds_id)
+    return [
+        ("list", "org.apache.nifi.processors.aws.s3.ListS3",
+         "1 - List raw batches", (0, 0),
+         dict(s3, Bucket=RAW_BUCKET, prefix="raw/"),
+         {"schedulingPeriod": "30 sec"}, []),
+
+        ("fetch", "org.apache.nifi.processors.aws.s3.FetchS3Object",
+         "2 - Fetch batch", (0, 200),
+         dict(s3, Bucket="${s3.bucket}", **{"Object Key": "${filename}"}),
+         {}, []),
+
+        ("split", "org.apache.nifi.processors.standard.SplitJson",
+         "3 - Split into events", (0, 400),
+         {"JsonPath Expression": "$.events"},
+         {}, ["original"]),
+
+        ("extract", "org.apache.nifi.processors.standard.EvaluateJsonPath",
+         "4 - Extract envelope fields", (0, 600),
+         {"Destination": "flowfile-attribute",
+          "Path Not Found Behavior": "ignore",
+          "event_id": "$.event_id",
+          "dedup_key": "$.dedup_key",
+          "data_type": "$.data_type",
+          "collector": "$.collector",
+          "source": "$.source",
+          "collection_timestamp": "$.collection_timestamp",
+          "ioc_type": "$.raw_data.ioc_type",
+          "ioc_value": "$.raw_data.value",
+          "first_seen": "$.raw_data.first_seen",
+          "raw_object": "$.provenance.raw_object",
+          "batch_id": "$.provenance.batch_id"},
+         {}, []),
+
+        # tags is an array, which a scalar return type cannot carry, so it gets
+        # its own extraction that keeps the JSON form
+        ("extract_tags", "org.apache.nifi.processors.standard.EvaluateJsonPath",
+         "4b - Extract tags (JSON)", (0, 700),
+         {"Destination": "flowfile-attribute",
+          "Return Type": "json",
+          "Path Not Found Behavior": "ignore",
+          "raw_tags": "$.raw_data.tags"},
+         {}, []),
+
+        ("route_type", "org.apache.nifi.processors.standard.RouteOnAttribute",
+         "5 - Route by data type", (0, 800),
+         {"Routing Strategy": "Route to Property name",
+          # only IOC has a downstream today; the rest are parked, not dropped
+          "IOC": "${data_type:equals('IOC')}"},
+         {}, []),
+
+        ("enrich", "org.apache.nifi.processors.attributes.UpdateAttribute",
+         "6 - Normalize + ingest metadata", (0, 1000),
+         {# canonical value is computed once, in ingestion/envelope.py, and carried
+          # in dedup_key ("IOC|<type>|<canonical>") so NiFi cannot drift from it
+          "value_normalized": "${dedup_key:substringAfter('|'):substringAfter('|')}",
+          "nifi_ingested_at": "${now():format(\"yyyy-MM-dd'T'HH:mm:ss'Z'\",'GMT')}",
+          "tags_json": "${raw_tags:isEmpty():ifElse('[]',${raw_tags})}"},
+         {}, []),
+
+        ("gate", "org.apache.nifi.processors.standard.RouteOnAttribute",
+         "7 - Lab-safety gate", (0, 1200),
+         {"Routing Strategy": "Route to Property name",
+          # defence in depth: only RFC 5737 / RFC 2606 reserved values may be stored
+          "valid": (
+              "${ioc_type:equals('ipv4'):and(${value_normalized:matches("
+              "'^(192\\.0\\.2|198\\.51\\.100|203\\.0\\.113)\\.([0-9]{1,3})$')})"
+              ":or(${ioc_type:equals('domain'):and(${value_normalized:matches("
+              "'^.*\\.(example|test|example\\.com)$')})})"
+              ":or(${ioc_type:equals('email'):and(${value_normalized:matches("
+              "'^[^@]+@.*\\.(example|test|example\\.com)$')})})"
+              ":or(${ioc_type:equals('url'):and(${value_normalized:matches("
+              "'^\\w+://[^/]*\\.(example|test|example\\.com)(/.*)?$')})})"
+              ":or(${ioc_type:equals('sha256'):and(${value_normalized:matches("
+              "'^[a-f0-9]{64}$')})})"
+              ":or(${ioc_type:equals('md5'):and(${value_normalized:matches("
+              "'^[a-f0-9]{32}$')})})}"
+          )},
+         {}, []),
+
+        ("build_doc", "org.apache.nifi.processors.standard.ReplaceText",
+         "8 - Build observable document", (-300, 1400),
+         {"Replacement Strategy": "Always Replace",
+          "Evaluation Mode": "Entire text",
+          # matches the strict ti-observables mapping field for field
+          "Replacement Value": json.dumps({
+              "observable_id": "${event_id}", "type": "${ioc_type}",
+              "value": "${value_normalized}", "first_seen": "${first_seen}",
+              "last_seen": "${first_seen}", "source": "${source}",
+              "sightings": 1, "ingested_at": "${nifi_ingested_at}",
+              "tags": "@@TAGS@@", "lab": True,
+          }).replace('"@@TAGS@@"', "${tags_json}")},
+         {}, []),
+
+        ("to_es", "org.apache.nifi.processors.elasticsearch.PutElasticsearchJson",
+         "9 - Store observable (Elasticsearch)", (-300, 1600),
+         {"el-rest-fetch-index": ES_INDEX,
+          "put-es-json-id-attr": "event_id",     # deterministic id -> upsert, not duplicate
+          "put-es-record-index-op": "index",
+          "el-rest-client-service": es_id},
+         {}, ["success"]),
+
+        ("to_mongo", "org.apache.nifi.processors.mongodb.PutMongo",
+         "10 - Store envelope + provenance (MongoDB)", (300, 1400),
+         {"Mongo URI": ENV_MONGO_URI, "Mongo Database Name": ENV.get("MONGO_DB", "osint"),
+          "Mongo Collection Name": MONGO_COLLECTION,
+          "Mode": "update", "Upsert": "true", "Update Query Key": "event_id"},
+         {}, ["success"]),
+
+        ("dead_letter", "org.apache.nifi.processors.aws.s3.PutS3Object",
+         "DL - Dead letter", (0, 1800),
+         dict(s3, Bucket=RAW_BUCKET, **{
+             "Object Key": "dead-letter/nifi/${now():format('yyyy/MM/dd')}/"
+                           "${event_id:isEmpty():ifElse(${uuid},${event_id})}.json"}),
+         {}, ["success", "failure"]),
+
+        ("parked", "org.apache.nifi.processors.aws.s3.PutS3Object",
+         "P - Park unsupported types", (400, 1000),
+         dict(s3, Bucket=RAW_BUCKET, **{
+             "Object Key": "parked/${data_type}/${now():format('yyyy/MM/dd')}/"
+                           "${event_id:isEmpty():ifElse(${uuid},${event_id})}.json"}),
+         {}, ["success", "failure"]),
+    ]
+
+
+ENV_MONGO_URI = (f"mongodb://{ENV.get('MONGO_INITDB_ROOT_USERNAME')}:"
+                 f"{ENV.get('MONGO_INITDB_ROOT_PASSWORD')}@mongodb:27017")
+
+CONNECTIONS = [
+    ("list", ["success"], "fetch"),
+    ("fetch", ["success"], "split"),
+    ("fetch", ["failure"], "dead_letter"),
+    ("split", ["split"], "extract"),
+    ("split", ["failure"], "dead_letter"),
+    ("extract", ["matched"], "extract_tags"),
+    ("extract", ["failure", "unmatched"], "dead_letter"),
+    ("extract_tags", ["matched", "unmatched"], "route_type"),
+    ("extract_tags", ["failure"], "dead_letter"),
+    ("route_type", ["IOC"], "enrich"),
+    ("route_type", ["unmatched"], "parked"),
+    ("enrich", ["success"], "gate"),
+    ("gate", ["valid"], "build_doc"),
+    ("gate", ["valid"], "to_mongo"),      # branch before the doc is rewritten
+    ("gate", ["unmatched"], "dead_letter"),
+    ("build_doc", ["success"], "to_es"),
+    ("build_doc", ["failure"], "dead_letter"),
+    ("to_es", ["failure", "errors", "retry"], "dead_letter"),
+    ("to_mongo", ["failure"], "dead_letter"),
+]
+
+
+# --------------------------------------------------------------------------
+# deployment
+# --------------------------------------------------------------------------
+
+def find_pg(root_id):
+    for pg in get(f"/process-groups/{root_id}/process-groups")["processGroups"]:
+        if pg["component"]["name"] == PG_NAME:
+            return pg
+    return None
+
+
+def stop_pg(pg_id):
+    put("/flow/process-groups/" + pg_id, {"id": pg_id, "state": "STOPPED"})
+    for _ in range(30):
+        running = get(f"/flow/process-groups/{pg_id}/status")["processGroupStatus"]["aggregateSnapshot"]
+        if running.get("activeThreadCount", 0) == 0:
+            return
+        time.sleep(1)
+
+
+def disable_services(pg_id):
+    for cs in get(f"/flow/process-groups/{pg_id}/controller-services")["controllerServices"]:
+        if cs["component"]["state"] == "ENABLED":
+            put(f"/controller-services/{cs['id']}/run-status",
+                {"revision": cs["revision"], "state": "DISABLED"})
+
+
+def remove_pg(root_id):
+    pg = find_pg(root_id)
+    if not pg:
+        return False
+    stop_pg(pg["id"])
+    disable_services(pg["id"])
+    fresh = get(f"/process-groups/{pg['id']}")
+    delete(f"/process-groups/{pg['id']}?version={fresh['revision']['version']}&clientId=builder")
+    return True
+
+
+def build():
+    root = get("/flow/process-groups/root")["processGroupFlow"]["id"]
+    if remove_pg(root):
+        print(f"removed existing '{PG_NAME}'")
+
+    pg = post(f"/process-groups/{root}/process-groups",
+              {"revision": {"version": 0},
+               "component": {"name": PG_NAME, "position": {"x": 0, "y": 0},
+                             "comments": "Built by nifi/build_flow.py - do not edit by hand"}})
+    pg_id = pg["id"]
+    print(f"created process group {pg_id}")
+
+    creds = post(f"/process-groups/{pg_id}/controller-services",
+                 {"revision": {"version": 0},
+                  "component": {"name": "minio-credentials",
+                                "type": "org.apache.nifi.processors.aws.credentials.provider."
+                                        "service.AWSCredentialsProviderControllerService",
+                                "properties": {"Access Key": ENV["MINIO_ROOT_USER"],
+                                               "Secret Key": ENV["MINIO_ROOT_PASSWORD"]}}})
+    es = post(f"/process-groups/{pg_id}/controller-services",
+              {"revision": {"version": 0},
+               "component": {"name": "elasticsearch-client",
+                             "type": "org.apache.nifi.elasticsearch.ElasticSearchClientServiceImpl",
+                             "properties": {"el-cs-http-hosts": "http://elasticsearch:9200",
+                                            "el-cs-username": "elastic",
+                                            "el-cs-password": ENV["ELASTIC_PASSWORD"]}}})
+    for svc in (creds, es):
+        put(f"/controller-services/{svc['id']}/run-status",
+            {"revision": svc["revision"], "state": "ENABLED"})
+    print("controller services enabled")
+
+    ids = {}
+    for key, ptype, name, (x, y), props, sched, auto in processors(creds["id"], es["id"]):
+        cfg = {"properties": props, "autoTerminatedRelationships": auto}
+        cfg.update(sched)
+        created = post(f"/process-groups/{pg_id}/processors",
+                       {"revision": {"version": 0},
+                        "component": {"type": ptype, "name": name,
+                                      "position": {"x": x, "y": y}, "config": cfg}})
+        ids[key] = created["id"]
+        print(f"  + {name}")
+
+    for src, rels, dst in CONNECTIONS:
+        post(f"/process-groups/{pg_id}/connections",
+             {"revision": {"version": 0},
+              "component": {"source": {"id": ids[src], "groupId": pg_id, "type": "PROCESSOR"},
+                            "destination": {"id": ids[dst], "groupId": pg_id, "type": "PROCESSOR"},
+                            "selectedRelationships": rels}})
+    print(f"{len(CONNECTIONS)} connections created")
+    return pg_id
+
+
+def start(pg_id):
+    put("/flow/process-groups/" + pg_id, {"id": pg_id, "state": "RUNNING"})
+    print("flow started")
+
+
+def report(pg_id):
+    st = get(f"/flow/process-groups/{pg_id}/status")["processGroupStatus"]["aggregateSnapshot"]
+    print(f"  in={st['input']}  queued={st['queued']}  out={st['output']}")
+    bad = []
+    for p in get(f"/process-groups/{pg_id}/processors")["processors"]:
+        for v in p["component"].get("validationErrors") or []:
+            bad.append(f"{p['component']['name']}: {v}")
+    if bad:
+        print("VALIDATION ERRORS:")
+        for b in bad:
+            print("  !", b)
+    return not bad
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--stop", action="store_true")
+    ap.add_argument("--delete", action="store_true")
+    args = ap.parse_args()
+
+    root = get("/flow/process-groups/root")["processGroupFlow"]["id"]
+    if args.delete:
+        print("deleted" if remove_pg(root) else "nothing to delete")
+        return 0
+    if args.stop:
+        pg = find_pg(root)
+        if pg:
+            stop_pg(pg["id"])
+            print("stopped")
+        return 0
+
+    pg_id = build()
+    ok = report(pg_id)
+    if not ok:
+        print("\nnot started: fix the validation errors above")
+        return 1
+    start(pg_id)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
