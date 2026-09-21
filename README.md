@@ -29,6 +29,8 @@ flowchart LR
     TOR[TorBot ⛔]
     AH[Ahmia ⛔]
     RSS[RSS/Feeds ⛔]
+    PB[Paste/Leak ⛔]
+    TG[Telegram ⛔]
   end
   subgraph PROC[2 · Processing]
     NIFI[Apache NiFi]
@@ -115,6 +117,12 @@ collector -> ingestion gateway -> MinIO raw-data -> NiFi -> Elasticsearch + Mong
                                                       +-> dead-letter/        +-> MISP -> OpenCTI -> Kibana / Wazuh
                                                       +-> parked/
 ```
+
+All six collectors — mock, RSS, Ahmia, TorBot, Paste/Leak and Telegram — are
+implemented behind one contract in [collectors/README.md](collectors/README.md).
+Every source except `mock` is **disabled** until `COLLECTOR_<NAME>_ENABLED=true`
+and its source list is filled in; `.onion` retrieval additionally needs
+`docker compose --profile tor`.
 
 The collectors hand their output to the ingestion layer, which wraps it in an
 event envelope (raw record kept verbatim) and writes it to MinIO. NiFi lists

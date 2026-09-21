@@ -21,7 +21,8 @@ NS_INGEST = uuid.UUID("6f2c4e9a-1d3b-5a7c-9e11-0b8d4f6a2c31")
 
 # Data types the platform actually has collectors for (present or scaffolded).
 # Do not extend without a collector that emits it.
-DATA_TYPES = {"IOC", "WEB_CONTENT", "ONION_CONTENT", "RSS_ITEM"}
+DATA_TYPES = {"IOC", "WEB_CONTENT", "ONION_CONTENT", "RSS_ITEM",
+              "PASTE_ITEM", "TELEGRAM_MESSAGE"}
 
 # IOC sub-types as they appear in the existing synthetic dataset.
 IOC_TYPES = {"domain", "ipv4", "url", "email", "sha256", "md5"}
@@ -71,9 +72,9 @@ def dedup_key(data_type, raw, source):
         digest = hashlib.sha256(body.encode("utf-8", "replace")).hexdigest()
         return f"{data_type}|{url}|{digest}"
 
-    if data_type == "RSS_ITEM":
+    if data_type in ("RSS_ITEM", "PASTE_ITEM", "TELEGRAM_MESSAGE"):
         ident = raw.get("guid") or raw.get("link") or raw.get("id") or ""
-        return f"RSS_ITEM|{source}|{ident}"
+        return f"{data_type}|{source}|{ident}"
 
     ident = raw.get("id") or raw.get("lab_id") or raw.get("external_id")
     if ident:

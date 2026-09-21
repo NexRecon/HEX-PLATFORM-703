@@ -17,8 +17,25 @@
 - Synthetic data only — labeled `LAB-*`.
 - No real PII, credentials, secrets, or session tokens stored.
 - No offensive scraping, no exploitation, no auth bypass.
-- Risky collectors (TorBot/Ahmia/RSS/Telegram) ship **disabled**; Mock Collector replaces them.
+- Risky collectors (TorBot/Ahmia/RSS/Paste/Telegram) ship **disabled**; Mock Collector replaces them.
 - Passive, legally-sourced collection only when enabled later.
+
+### How "disabled" is enforced
+
+The collectors are implemented, not stubbed, so the rule is enforced in code
+rather than by absence (see [collectors/README.md](../collectors/README.md)):
+
+| Guard | Effect |
+|---|---|
+| `COLLECTOR_<NAME>_ENABLED` defaults to false | the runner never constructs a disabled source |
+| empty source list | an enabled collector with no feeds/queries/seeds collects nothing and reports it; there is no built-in target list |
+| egress allowlist | a request may only reach a configured host, never one resolving inside the lab |
+| `tor` compose profile | off by default, so `.onion` retrieval has no proxy to dial |
+| redaction | credential-shaped text is masked *before* storage, so a public leak page cannot put real secrets in the platform |
+| rate limit + 2 MB cap | collection stays passive rather than becoming a crawl |
+
+`mock` is the exception and stays enabled: it is synthetic and performs no
+network egress at all.
 
 ## Secrets handling
 

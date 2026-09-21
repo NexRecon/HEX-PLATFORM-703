@@ -1,0 +1,13 @@
+# Tor SOCKS proxy for the torbot collector. Started only with the `tor` compose
+# profile, so .onion retrieval is impossible unless it is deliberately enabled.
+# The SOCKS port is never published to the host and listens on the internal
+# `collection` network only.
+FROM alpine:3.20
+RUN apk add --no-cache tor
+USER tor
+EXPOSE 9050
+CMD ["tor", "--SocksPort", "0.0.0.0:9050", \
+     "--SocksPolicy", "accept 172.16.0.0/12", \
+     "--SocksPolicy", "reject *", \
+     "--ClientOnly", "1", \
+     "--Log", "notice stdout"]

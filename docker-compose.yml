@@ -22,7 +22,7 @@ networks:
 
 # ---------------- volumes ----------------
 volumes:
-  mock_spool:
+  collector_spool:
   es_data:
   mongo_data:
   minio_data:
@@ -205,17 +205,17 @@ services:
     restart: unless-stopped
 
   # ======================= COLLECTION =======================
-  # Mock collector — Phase 1 replacement for TorBot/Ahmia/RSS.
-  # Synthetic only: reads data/synthetic/*.json or generates locally, then hands
-  # every cycle to ingestion.Gateway. No network egress, no scraping.
-  mock-collector:
+  # Every collector runs here: mock (synthetic, on by default) plus rss, ahmia,
+  # torbot, paste and telegram — all OFF until COLLECTOR_<NAME>_ENABLED=true,
+  # per the Phase 1 rules in docs/security.md.
+  collectors:
     build:
       context: .
-      dockerfile: collectors/mock/Dockerfile
-    image: osint-mock-collector:latest
+      dockerfile: collectors/Dockerfile
+    image: osint-collectors:latest
     volumes:
       - ./data/synthetic:/data/synthetic:ro
-      - mock_spool:/var/spool/ingest      # survives restarts if MinIO is down
+      - collector_spool:/var/spool/ingest   # survives restarts if MinIO is down
     environment:
       - MINIO_ENDPOINT=minio:9000
       - MINIO_ROOT_USER=${MINIO_ROOT_USER}
@@ -223,11 +223,47 @@ services:
       - MONGO_URI=mongodb://${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}@mongodb:27017
       - MONGO_DB=${MONGO_DB}
       - INGEST_SPOOL_DIR=/var/spool/ingest
-      - MOCK_INTERVAL_SECONDS=${MOCK_INTERVAL_SECONDS:-300}
-      - MOCK_BATCH_COUNT=${MOCK_BATCH_COUNT:-40}
-    mem_limit: 256m
+      # --- mock (synthetic, no egress) ---
+      - COLLECTOR_MOCK_ENABLED=${COLLECTOR_MOCK_ENABLED:-true}
+      - COLLECTOR_MOCK_INTERVAL_SECONDS=${COLLECTOR_MOCK_INTERVAL_SECONDS:-300}
+      - COLLECTOR_MOCK_BATCH_COUNT=${COLLECTOR_MOCK_BATCH_COUNT:-40}
+      # --- rss ---
+      - COLLECTOR_RSS_ENABLED=${COLLECTOR_RSS_ENABLED:-false}
+      - COLLECTOR_RSS_FEEDS=${COLLECTOR_RSS_FEEDS:-}
+      - COLLECTOR_RSS_INTERVAL_SECONDS=${COLLECTOR_RSS_INTERVAL_SECONDS:-1800}
+      # --- ahmia ---
+      - COLLECTOR_AHMIA_ENABLED=${COLLECTOR_AHMIA_ENABLED:-false}
+      - COLLECTOR_AHMIA_QUERIES=${COLLECTOR_AHMIA_QUERIES:-}
+      - COLLECTOR_AHMIA_INTERVAL_SECONDS=${COLLECTOR_AHMIA_INTERVAL_SECONDS:-3600}
+      # --- torbot (also needs the `tor` profile started) ---
+      - COLLECTOR_TORBOT_ENABLED=${COLLECTOR_TORBOT_ENABLED:-false}
+      - COLLECTOR_TORBOT_SEEDS=${COLLECTOR_TORBOT_SEEDS:-}
+      - COLLECTOR_TORBOT_PROXY=${COLLECTOR_TORBOT_PROXY:-socks5h://tor:9050}
+      - COLLECTOR_TORBOT_DEPTH=${COLLECTOR_TORBOT_DEPTH:-1}
+      - COLLECTOR_TORBOT_INTERVAL_SECONDS=${COLLECTOR_TORBOT_INTERVAL_SECONDS:-3600}
+      # --- paste / leak listings ---
+      - COLLECTOR_PASTE_ENABLED=${COLLECTOR_PASTE_ENABLED:-false}
+      - COLLECTOR_PASTE_SOURCES=${COLLECTOR_PASTE_SOURCES:-}
+      - COLLECTOR_PASTE_INTERVAL_SECONDS=${COLLECTOR_PASTE_INTERVAL_SECONDS:-1800}
+      # --- telegram ---
+      - COLLECTOR_TELEGRAM_ENABLED=${COLLECTOR_TELEGRAM_ENABLED:-false}
+      - COLLECTOR_TELEGRAM_INTERVAL_SECONDS=${COLLECTOR_TELEGRAM_INTERVAL_SECONDS:-300}
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+    mem_limit: 512m
     depends_on:
       minio: { condition: service_healthy }
       mongodb: { condition: service_healthy }
     networks: [collection]
+    restart: unless-stopped
+
+  # Tor SOCKS proxy — only started with `--profile tor`; without it the torbot
+  # collector has nothing to dial and .onion retrieval simply cannot happen.
+  tor:
+    build:
+      context: .
+      dockerfile: collectors/torbot/Dockerfile.tor
+    image: osint-tor:latest
+    profiles: ["tor"]
+    mem_limit: 256m
+    networks: [collection]      # no published port, no host route
     restart: unless-stopped

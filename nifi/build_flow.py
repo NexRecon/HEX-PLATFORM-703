@@ -129,8 +129,12 @@ def processors(creds_id, es_id):
         ("route_type", "org.apache.nifi.processors.standard.RouteOnAttribute",
          "5 - Route by data type", (0, 800),
          {"Routing Strategy": "Route to Property name",
-          # only IOC has a downstream today; the rest are parked, not dropped
-          "IOC": "${data_type:equals('IOC')}"},
+          "IOC": "${data_type:equals('IOC')}",
+          # the content collectors (rss/ahmia/torbot/paste/telegram) emit the page
+          # itself; it is kept and made queryable rather than only parked, while
+          # the indicators found inside it arrive separately as IOC events
+          "CONTENT": "${data_type:in('WEB_CONTENT','ONION_CONTENT','RSS_ITEM',"
+                     "'PASTE_ITEM','TELEGRAM_MESSAGE')}"},
          {}, []),
 
         ("enrich", "org.apache.nifi.processors.attributes.UpdateAttribute",
@@ -221,6 +225,7 @@ CONNECTIONS = [
     ("extract_tags", ["matched", "unmatched"], "route_type"),
     ("extract_tags", ["failure"], "dead_letter"),
     ("route_type", ["IOC"], "enrich"),
+    ("route_type", ["CONTENT"], "to_mongo"),   # envelope still intact here
     ("route_type", ["unmatched"], "parked"),
     ("enrich", ["success"], "gate"),
     ("gate", ["valid"], "build_doc"),
