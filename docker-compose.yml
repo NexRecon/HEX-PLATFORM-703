@@ -269,3 +269,33 @@ services:
     mem_limit: 256m
     networks: [collection]      # no published port, no host route
     restart: unless-stopped
+
+  # ======================= ALERTING =======================
+  # Rules over what the pipeline stored (alerting/alerter.py), written to
+  # ti-alerts and shown on the Kibana "TI Lab · Alerts" dashboard. Phase 1
+  # keeps alerts inside the lab: nothing is emailed or posted.
+  alerter:
+    build:
+      context: .
+      dockerfile: alerting/Dockerfile
+    image: osint-alerter:latest
+    environment:
+      - ES_URL=http://elasticsearch:9200
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD}
+      - MONGO_URI=mongodb://${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}@mongodb:27017
+      - MONGO_DB=${MONGO_DB}
+      - MINIO_ENDPOINT=minio:9000
+      - MINIO_ROOT_USER=${MINIO_ROOT_USER}
+      - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD}
+      - ALERT_INTERVAL_SECONDS=${ALERT_INTERVAL_SECONDS:-60}
+      - ALERT_BACKFILL_HOURS=${ALERT_BACKFILL_HOURS:-1}
+      # "A+B" = both names, "A,B" = either; see alerting/README.md
+      - ALERT_WATCHLIST=${ALERT_WATCHLIST:-LAB-APT-01+LAB-MALWARE-Xeno}
+      - ALERT_CRITICAL_MIN_CONFIDENCE=${ALERT_CRITICAL_MIN_CONFIDENCE:-90}
+    mem_limit: 128m
+    depends_on:
+      elasticsearch: { condition: service_healthy }
+      mongodb: { condition: service_healthy }
+      minio: { condition: service_healthy }
+    networks: [backend]         # Elasticsearch, MongoDB and MinIO only; no route out
+    restart: unless-stopped

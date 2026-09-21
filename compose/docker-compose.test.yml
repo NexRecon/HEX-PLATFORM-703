@@ -1,7 +1,7 @@
 # ============================================================
 # Test runner - used by .\scripts\test.ps1; never started by `up`.
 #
-# A throwaway container of the collectors image with this checkout's
+# A throwaway container of the collectors image with this checkout's alerting/,
 # collectors/, ingestion/, misp/ and tests/ mounted read-only, so a change is
 # tested without rebuilding the image. It joins `collection` (MinIO, MongoDB,
 # NiFi), `backend` (Elasticsearch) and `misp` (MISP) for the end-to-end suites;
@@ -28,6 +28,7 @@ services:
     profiles: ["test"]
     command: ["python", "-m", "unittest", "discover", "-s", "tests/unit", "-t", ".", "-v"]
     volumes:
+      - ./alerting:/app/alerting:ro
       - ./collectors:/app/collectors:ro
       - ./ingestion:/app/ingestion:ro
       - ./misp:/app/misp:ro

@@ -152,12 +152,15 @@ pipeline. See [tests/README.md](tests/README.md).
 | MISP | https://127.0.0.1:8443 |
 | Wazuh | https://127.0.0.1:8444 |
 
-Kibana has two dashboards, built by `.\scripts\build_dashboard.ps1`:
+Kibana has three dashboards, built by `.\scripts\build_dashboard.ps1`:
 
 - **TI Lab · Live Pipeline** (`ti-observables`): what the collectors deliver
   through NiFi. It covers type, severity, collector, source, threat actor,
   malware, MITRE technique, a first-seen timeline and the top values.
   http://127.0.0.1:5601/app/dashboards#/view/ti-live-dashboard
+- **TI Lab · Alerts** (`ti-alerts`): what the alerter raised, by rule, severity
+  and time, and the latest alerts as a list. See [alerting/README.md](alerting/README.md).
+  http://127.0.0.1:5601/app/dashboards#/view/ti-alerts-dashboard
 - **TI Lab · Threat Indicators** (`ti-indicators`): the fixed reference set
   written by `.\scripts\seed_data.ps1`.
 

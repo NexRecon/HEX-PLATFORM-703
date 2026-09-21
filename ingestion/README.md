@@ -173,6 +173,7 @@ be traced back to `provenance.raw_object`.
 | batches delivered | `ingest_batches` in MongoDB |
 | which stage failed | the dead-letter object records the stage; NiFi bulletins name the processor |
 | queue depth / latency | NiFi process-group status |
+| what needs attention | `ti-alerts` and the Kibana dashboard "TI Lab · Alerts"; dead letters and failed collector passes raise alerts too ([alerting/README.md](../alerting/README.md)) |
 
 ## Verified end to end
 

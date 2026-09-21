@@ -2,15 +2,18 @@
 
 Usage:  python build_dashboard.py [<ti-indicators data view id>] [out.ndjson]
 
-Two dashboards:
+Three dashboards:
 - "TI Lab · Live Pipeline" on `ti-observables`, the index NiFi fills from the
   collectors. Its data view is part of the output (fixed id `ti-observables`,
   time field `first_seen`), so it needs nothing beforehand.
+- "TI Lab · Alerts" on `ti-alerts`, written by alerting/alerter.py (data view
+  `ti-alerts`, time field `created_at`), with the latest alerts as a list.
 - "TI Lab · Threat Indicators" on `ti-indicators`, the reference set written
   by the seeder (scripts/seed_data.ps1). Built only when that data view's id
   is given, since the seeder creates it.
 
-Produces aggregation-based visualizations; import with the Kibana _import API.
+Produces aggregation-based visualizations and one saved search; import with
+the Kibana _import API.
 """
 import json
 import os
@@ -19,6 +22,7 @@ import sys
 REFERENCE_VIEW_ID = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] != "-" else None
 OUT = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(__file__), "ti-lab-dashboard.ndjson")
 LIVE_VIEW_ID = "ti-observables"
+ALERTS_VIEW_ID = "ti-alerts"
 
 
 def viz(vid, title, vis_state, view_id, query="", filters=None):
@@ -116,15 +120,30 @@ def table_state(title, field, size=10):
                        "sort": {"columnIndex": None, "direction": None}}}
 
 
-def dashboard(did, title, description, panels_spec, vises):
-    """panels_spec: [(visualization id, x, y, w, h)] on Kibana's 48-wide grid."""
+def saved_search(sid, title, view_id, columns, sort_field):
+    """A document list (Discover session) that a dashboard can embed."""
+    ss = {"query": {"query": "", "language": "kuery"}, "filter": [],
+          "indexRefName": "kibanaSavedObjectMeta.searchSourceJSON.index"}
+    return {
+        "id": sid, "type": "search",
+        "attributes": {"title": title, "description": "", "columns": columns,
+                       "sort": [[sort_field, "desc"]],
+                       "kibanaSavedObjectMeta": {"searchSourceJSON": json.dumps(ss)}},
+        "references": [{"name": "kibanaSavedObjectMeta.searchSourceJSON.index",
+                        "type": "index-pattern", "id": view_id}],
+    }
+
+
+def dashboard(did, title, description, panels_spec, vises, time_from="now-30d"):
+    """panels_spec: [(object id, x, y, w, h[, "search"])] on Kibana's 48-wide grid."""
     panels, refs = [], []
-    for i, (vid, x, y, w, h) in enumerate(panels_spec, start=1):
+    for i, (vid, x, y, w, h, *kind) in enumerate(panels_spec, start=1):
         name = f"panel_{i}"
-        panels.append({"version": "8.15.0", "type": "visualization",
+        ptype = kind[0] if kind else "visualization"
+        panels.append({"version": "8.15.0", "type": ptype,
                        "gridData": {"x": x, "y": y, "w": w, "h": h, "i": str(i)},
                        "panelIndex": str(i), "embeddableConfig": {"enhancements": {}}, "panelRefName": name})
-        refs.append({"name": name, "type": "visualization", "id": vid})
+        refs.append({"name": name, "type": ptype, "id": vid})
     assert {p[0] for p in panels_spec} == {v["id"] for v in vises}, "layout and visualizations differ"
     return {
         "id": did, "type": "dashboard",
@@ -133,7 +152,7 @@ def dashboard(did, title, description, panels_spec, vises):
             "description": description,
             "panelsJSON": json.dumps(panels),
             "optionsJSON": json.dumps({"useMargins": True, "hidePanelTitles": False, "syncColors": False}),
-            "timeRestore": True, "timeTo": "now", "timeFrom": "now-30d",
+            "timeRestore": True, "timeTo": "now", "timeFrom": time_from,
             "refreshInterval": {"pause": True, "value": 0}, "version": 1,
             "kibanaSavedObjectMeta": {"searchSourceJSON": json.dumps({"query": {"query": "", "language": "kuery"},
                                                                       "filter": []})},
@@ -178,6 +197,29 @@ objects.append(dashboard(
      ("live-viz-timeline", 0, 45, 32, 15), ("live-viz-values", 32, 45, 16, 15)],
     live))
 
+# ---- alerts: ti-alerts (alerting/alerter.py) ----
+objects.append({"id": ALERTS_VIEW_ID, "type": "index-pattern",
+                "attributes": {"title": "ti-alerts", "name": "ti-alerts", "timeFieldName": "created_at"},
+                "references": []})
+alerts = [
+    viz("alerts-viz-count", "Alerts · Total", metric_state("Alerts"), ALERTS_VIEW_ID),
+    viz("alerts-viz-rule", "Alerts · By Rule", pie_state("rule"), ALERTS_VIEW_ID),
+    viz("alerts-viz-severity", "Alerts · By Severity", pie_state("severity"), ALERTS_VIEW_ID),
+    viz("alerts-viz-timeline", "Alerts · Over Time", timeline_state("Alerts over time", "created_at"),
+        ALERTS_VIEW_ID),
+    saved_search("alerts-latest", "Alerts · Latest", ALERTS_VIEW_ID,
+                 ["rule", "severity", "matched_ioc", "source", "message"], "created_at"),
+]
+objects += alerts
+objects.append(dashboard(
+    "ti-alerts-dashboard", "TI Lab · Alerts",
+    "Alerts raised by alerting/alerter.py: watchlist, critical-ioc, known-indicator, "
+    "collector-failure, dead-letter. Each is raised once. Kept inside the lab in Phase 1.",
+    [("alerts-viz-count", 0, 0, 10, 12), ("alerts-viz-rule", 10, 0, 19, 12),
+     ("alerts-viz-severity", 29, 0, 19, 12), ("alerts-viz-timeline", 0, 12, 48, 12),
+     ("alerts-latest", 0, 24, 48, 18, "search")],
+    alerts, time_from="now-7d"))
+
 # ---- reference set: ti-indicators (the seeder) ----
 if REFERENCE_VIEW_ID:
     reference = [
@@ -207,8 +249,9 @@ with open(OUT, "w", encoding="utf-8", newline="\n") as f:
     for obj in objects:
         f.write(json.dumps(obj) + "\n")
 
-counts = {t: sum(o["type"] == t for o in objects) for t in ("index-pattern", "visualization", "dashboard")}
+counts = {t: sum(o["type"] == t for o in objects)
+          for t in ("index-pattern", "visualization", "search", "dashboard")}
 print(f"wrote {counts['dashboard']} dashboard(s), {counts['visualization']} visualizations, "
-      f"{counts['index-pattern']} data view -> {OUT}")
+      f"{counts['search']} saved search(es), {counts['index-pattern']} data view(s) -> {OUT}")
 if not REFERENCE_VIEW_ID:
     print("no ti-indicators data view id given: reference dashboard skipped")

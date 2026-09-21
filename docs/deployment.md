@@ -21,7 +21,7 @@ On 16 GB, run **core plus one heavy stack** at a time.
 
 | Stack | Containers | RAM (idle, measured) | Start | Stop |
 |---|---|---|---|---|
-| core | Elasticsearch, Kibana, MongoDB, MinIO, Redis, NiFi, mock collector | ~3.9 GB | `.\scripts\start.ps1 core` | `.\scripts\stop.ps1 core` |
+| core | Elasticsearch, Kibana, MongoDB, MinIO, Redis, NiFi, collectors, alerter (~30 MB) | ~3.9 GB | `.\scripts\start.ps1 core` | `.\scripts\stop.ps1 core` |
 | ti | OpenCTI, worker, RabbitMQ (reuses core Elasticsearch, Redis, MinIO) | ~0.7 GB, more during first boot | `.\scripts\start.ps1 ti` | `.\scripts\stop.ps1 ti` |
 | misp | MISP core, MariaDB, Valkey, misp-publisher (pipeline IOCs -> MISP, ~35 MB) | ~0.7 GB, more during first boot | `.\scripts\start.ps1 misp` | `.\scripts\stop.ps1 misp` |
 | wazuh | Wazuh indexer, manager, dashboard (`wazuh/single-node`, compose project `wazuh-lab`) | ~2.0 GB | `.\scripts\start.ps1 wazuh` | `.\scripts\stop.ps1 wazuh` |
@@ -50,7 +50,7 @@ and MISP took port 8443 before NiFi could bind it.
    reference IOCs into Elasticsearch, MongoDB and MinIO.
 4. `.\scripts\nifi_deploy.ps1` deploys the NiFi flow that takes the collectors' batches into
    `ti-observables` and MongoDB. It needs the templates from step 3, because the index is strict.
-5. `.\scripts\build_dashboard.ps1` imports the Kibana dashboards (live pipeline and reference set).
+5. `.\scripts\build_dashboard.ps1` imports the Kibana dashboards (live pipeline, alerts, reference set).
 6. `.\scripts\start.ps1 ti`, then `.\scripts\opencti_seed.ps1` for the OpenCTI example graph.
 7. `.\scripts\start.ps1 misp`, then `.\scripts\misp_seed.ps1` for the MISP example event.
 8. `.\scripts\start.ps1 wazuh` generates the TLS certificates on first run and starts Wazuh.

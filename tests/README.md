@@ -14,9 +14,10 @@ which have no route to the internet, so no test can reach a real source.
 
 | suite | covers | writes to the lab |
 |---|---|---|
-| `unit/` | IOC extraction and dates, redaction, URL checks, redirects and the size cap, dedup keys, each collector's parsing, run records, the MISP publisher (mapping, MISP's answers, watermark) | no |
+| `unit/` | IOC extraction and dates, redaction, URL checks, redirects and the size cap, dedup keys, each collector's parsing, run records, the MISP publisher (mapping, MISP's answers, watermark), the alerter (each rule, dead-letter reading, raised-once) | no |
 | `e2e/test_pipeline.py` | the five real collectors on fixtures, through the real gateway, NiFi, Elasticsearch and MongoDB; the threat-context fields and `ingested_at` | yes |
 | `e2e/test_misp.py` | one IOC from the gateway to MISP through the publisher; skipped when MISP is not running | yes |
+| `e2e/test_alerts.py` | every alert rule on data that went through the real pipeline, an IOC that must raise nothing, and a second pass that must change nothing | yes |
 
 [fixtures.py](fixtures.py) stands in for the network: it returns a fixed page
 for each source URL, and `check_url` still runs on every one. All values are

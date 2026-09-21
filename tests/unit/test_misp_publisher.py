@@ -4,60 +4,19 @@ from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 import requests
-from bson import ObjectId
 
-from ingestion.envelope import build
 from misp.publisher import (Misp, PublishError, Store, attribute, event, event_uuid,
                             publish_once)
+from tests.fakes import FakeCollection, stored_event
 
 NOW = datetime(2026, 9, 21, 12, 0, tzinfo=timezone.utc)
 
 
-def envelope(ioc_type, value, *, source="lab-rss-mock", day="2026-09-21", at=NOW,
-             data_type="IOC", **raw):
-    """An ingest_events document as NiFi stores it, with an _id from `at`."""
-    doc = build({"ioc_type": ioc_type, "value": value, **raw}, collector="mock", source=source,
-                data_type=data_type, batch_id="b-1",
-                raw_object=f"minio://raw-data/raw/mock/{day}/b-1.json",
-                collection_timestamp=f"{day}T06:00:00+00:00")
-    doc["_id"] = ObjectId.from_datetime(at)
-    return doc
+def envelope(ioc_type, value, *, at=NOW, **kwargs):
+    return stored_event(ioc_type, value, at=at, **kwargs)
 
 
 # ------------------------------------------------------------------ fakes
-
-class FakeCursor(list):
-    def sort(self, key, direction):
-        return FakeCursor(sorted(self, key=lambda d: d[key], reverse=direction < 0))
-
-    def limit(self, n):
-        return FakeCursor(self[:n])
-
-
-class FakeCollection:
-    """The few pymongo calls Store makes, with the same semantics."""
-
-    def __init__(self, docs=()):
-        self.docs = {d["_id"]: d for d in docs}
-
-    def find(self, flt):
-        def match(d):
-            return all(d.get(k) > v["$gt"] if isinstance(v, dict) else d.get(k) == v
-                       for k, v in flt.items())
-        return FakeCursor(d for d in self.docs.values() if match(d))
-
-    def find_one(self, flt):
-        return self.docs.get(flt["_id"])
-
-    def update_one(self, flt, update, upsert=False):
-        d = self.docs.setdefault(flt["_id"], {"_id": flt["_id"]})
-        d.update(update.get("$set", {}))
-        for k, v in update.get("$inc", {}).items():
-            d[k] = d.get(k, 0) + v
-        for k, v in update.get("$max", {}).items():
-            if k not in d or v > d[k]:
-                d[k] = v
-
 
 class FakeMisp:
     """Behaves like MISP towards the publisher: dedups attributes by UUID."""

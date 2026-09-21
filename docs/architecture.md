@@ -6,7 +6,7 @@
 2. **Processing** — Apache NiFi: parse → normalize → validate → IOC extract → deduplicate → enrich → route.
 3. **Storage** — Elasticsearch (search/analytics), MongoDB (documents/state), MinIO (blobs/raw).
 4. **Threat Intelligence** — OpenCTI (graph, relationships, ATT&CK), MISP (IOC sharing).
-5. **Monitoring / Visualization** — Kibana (TI dashboards), Wazuh (Lab security monitoring).
+5. **Monitoring / Visualization** — Kibana (TI dashboards), the alerter (rules → `ti-alerts`), Wazuh (Lab security monitoring).
 6. **Deployment** — Docker Compose, WSL2 backend, loopback-only, TLS-ready.
 
 ## Storage responsibility (no duplication)
@@ -34,7 +34,15 @@ flowchart TD
   MISP --> OCTI[OpenCTI]
   ESI --> KB[Kibana]
   OCTI --> KB
+  MGO --> ALR[alerter]
+  RAW -. dead letters .-> ALR
+  ALR --> ESA[ES: ti-alerts]
+  ESA --> KB
 ```
+
+The alerter reads what was stored (IOCs, collector runs, dead letters) and
+writes one alert per rule match to `ti-alerts`. Details are in
+[alerting/README.md](../alerting/README.md).
 
 ## Why MISP → OpenCTI (not ES → OpenCTI)
 
