@@ -19,7 +19,7 @@ the ingestion layer — see [ingestion/README.md](../../ingestion/README.md).
 | Variable | Default | Meaning |
 |---|---|---|
 | `COLLECTOR_MOCK_ENABLED` | `true` | the one source on by default — it never leaves the lab |
-| `COLLECTOR_MOCK_INTERVAL_SECONDS` | `300` | seconds between cycles |
+| `COLLECTOR_MOCK_INTERVAL_SECONDS` | `3600` | seconds between cycles; every cycle adds ~40 new IOCs, which also flow on into MISP and OpenCTI |
 | `COLLECTOR_MOCK_BATCH_COUNT` | `40` | records generated when no files are present |
 | `SYNTHETIC_DIR` | `/data/synthetic` | where input files are read from |
 

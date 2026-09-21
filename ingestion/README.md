@@ -152,6 +152,9 @@ The raw payload is stored once, in MinIO. Elasticsearch gets only the small
 normalized document; MongoDB keeps the envelope so every stored observable can
 be traced back to `provenance.raw_object`.
 
+`ingest_events` is also where the IOCs leave for threat intelligence:
+`misp-publisher` reads it and publishes to MISP (see [misp/README.md](../misp/README.md)).
+
 ## Observability
 
 | Question | Where to look |

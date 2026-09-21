@@ -29,7 +29,8 @@ flowchart TD
   NIFI --> ESI[ES: ti-indicators]
   NIFI --> MGO[Mongo: state/dedup]
   NIFI --> NORM[MinIO: normalized-data]
-  NIFI --> MISP[MISP events]
+  MGO --> PUB[misp-publisher]
+  PUB --> MISP[MISP events]
   MISP --> OCTI[OpenCTI]
   ESI --> KB[Kibana]
   OCTI --> KB
@@ -39,8 +40,12 @@ flowchart TD
 
 OpenCTI is the **aggregation hub**: it ingests from MISP via the official MISP
 connector and maps to STIX2 + ATT&CK. Elasticsearch is OpenCTI's internal index,
-not an input source. So NiFi writes IOCs to **MISP** (and to ES for Kibana), and
+not an input source. So the pipeline writes IOCs to **MISP** (and to ES for Kibana), and
 OpenCTI **pulls** from MISP. This keeps provenance and STIX modeling correct.
+
+The write to MISP is done by `misp-publisher`, which reads the IOCs NiFi stored
+in MongoDB, not by a NiFi step. MISP only runs on demand, and a NiFi step would
+back up the whole flow while MISP is down. See [misp/README.md](../misp/README.md).
 
 ## Threat model example (seeded in STEP 7)
 
@@ -58,3 +63,4 @@ flowchart LR
 - `frontend` — UI containers, published on `127.0.0.1` only.
 - `backend` — `internal: true`; ES/Mongo/Redis/RabbitMQ, no host ports.
 - `collection` — `internal: true`; collectors reach storage, not the UIs.
+- `misp` — `internal: true`; MISP, its database and cache, and `misp-publisher`.

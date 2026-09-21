@@ -2,16 +2,21 @@
 # Test runner - used by .\scripts\test.ps1; never started by `up`.
 #
 # A throwaway container of the collectors image with this checkout's
-# collectors/, ingestion/ and tests/ mounted read-only, so a change is tested
-# without rebuilding the image. It joins `collection` (MinIO, MongoDB, NiFi)
-# and `backend` (Elasticsearch) for the end-to-end suite; neither network has
-# a route to the internet, so no test can reach a real source.
+# collectors/, ingestion/, misp/ and tests/ mounted read-only, so a change is
+# tested without rebuilding the image. It joins `collection` (MinIO, MongoDB,
+# NiFi), `backend` (Elasticsearch) and `misp` (MISP) for the end-to-end suites;
+# none of them has a route to the internet, so no test can reach a real source.
 #
 #   docker compose -f docker-compose.yml -f compose/docker-compose.test.yml run --rm tests
 #
 # Paths are relative to the first -f file (docker-compose.yml), not to this one.
 # ============================================================
 name: osint-lab
+
+networks:
+  misp:                  # same definition as compose/docker-compose.misp.yml
+    driver: bridge
+    internal: true
 
 services:
 
@@ -25,6 +30,7 @@ services:
     volumes:
       - ./collectors:/app/collectors:ro
       - ./ingestion:/app/ingestion:ro
+      - ./misp:/app/misp:ro
       - ./tests:/app/tests:ro
     environment:
       - MINIO_ENDPOINT=minio:9000
@@ -33,8 +39,11 @@ services:
       - MONGO_URI=mongodb://${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}@mongodb:27017
       - MONGO_DB=${MONGO_DB}
       - ELASTIC_PASSWORD=${ELASTIC_PASSWORD}
+      - MISP_URL=https://misp-core
+      - MISP_KEY=${MISP_ADMIN_KEY}
+      - MISP_VERIFY_TLS=false
       - INGEST_SPOOL_DIR=/tmp/ingest-spool     # never the collectors' real spool
       - PYTHONDONTWRITEBYTECODE=1
     mem_limit: 512m
-    networks: [collection, backend]
+    networks: [collection, backend, misp]
     restart: "no"

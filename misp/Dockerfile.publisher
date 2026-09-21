@@ -1,0 +1,13 @@
+# MISP publisher - pipeline IOCs (MongoDB ingest_events) -> MISP.
+# Build from project root:
+#   docker build -t osint-misp-publisher -f misp/Dockerfile.publisher .
+# Compose builds it automatically with the misp profile.
+FROM python:3.12-slim
+WORKDIR /app
+COPY misp/publisher_requirements.txt /app/requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt \
+    && useradd --create-home --uid 10002 publisher
+COPY misp/__init__.py misp/publisher.py /app/misp/
+ENV PYTHONUNBUFFERED=1 PYTHONPATH=/app
+USER publisher
+CMD ["python", "-m", "misp.publisher"]

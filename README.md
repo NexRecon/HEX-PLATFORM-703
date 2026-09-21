@@ -157,6 +157,20 @@ pipeline. See [tests/README.md](tests/README.md).
 Threat Actor → Campaign → Malware → Infrastructure → Indicator → Attack Pattern (ATT&CK).
 Worked example is seeded in STEP 7. See [docs/architecture.md](docs/architecture.md).
 
+### Pipeline → MISP
+
+`misp-publisher` runs with the `misp` profile. Every 5 minutes it takes the IOCs
+that NiFi has stored and that passed the safety gate, and publishes them to MISP
+as one event per source and day. A record's threat names (`threat_actor`,
+`malware`, `campaign`) become attribute tags, which the connector below uses to
+link each indicator to the matching OpenCTI entities. Details and limits are in
+[misp/README.md](misp/README.md).
+
+Verified run: 414 pipeline IOCs became 11 MISP events and then 456 OpenCTI
+indicators, as many as MISP had attributes. An indicator tagged `LAB-APT-01` and
+`LAB-MALWARE-Xeno` got `indicates` relationships to the seeded intrusion set and
+malware.
+
 ### MISP → OpenCTI sync
 
 The `sync` profile runs the official `opencti/connector-misp`. Every 5 minutes it

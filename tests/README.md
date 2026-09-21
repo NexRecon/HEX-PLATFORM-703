@@ -7,15 +7,16 @@
 
 Both run in a throwaway container of the collectors image
 ([compose/docker-compose.test.yml](../compose/docker-compose.test.yml)). The
-container gets `collectors/`, `ingestion/` and `tests/` read-only from this
-checkout, so a change is tested without rebuilding the image, using the image's
-Python and pinned dependencies. It sits on the lab's internal networks, which
-have no route to the internet, so no test can reach a real source.
+container gets `collectors/`, `ingestion/`, `misp/` and `tests/` read-only from
+this checkout, so a change is tested without rebuilding the image, using the
+image's Python and pinned dependencies. It sits on the lab's internal networks,
+which have no route to the internet, so no test can reach a real source.
 
 | suite | covers | writes to the lab |
 |---|---|---|
-| `unit/` | IOC extraction and dates, redaction, URL checks, redirects and the size cap, dedup keys, each collector's parsing, run records | no |
-| `e2e/` | the five real collectors on fixtures, through the real gateway, NiFi, Elasticsearch and MongoDB | yes |
+| `unit/` | IOC extraction and dates, redaction, URL checks, redirects and the size cap, dedup keys, each collector's parsing, run records, the MISP publisher (mapping, MISP's answers, watermark) | no |
+| `e2e/test_pipeline.py` | the five real collectors on fixtures, through the real gateway, NiFi, Elasticsearch and MongoDB | yes |
+| `e2e/test_misp.py` | one IOC from the gateway to MISP through the publisher; skipped when MISP is not running | yes |
 
 [fixtures.py](fixtures.py) stands in for the network: it returns a fixed page
 for each source URL, and `check_url` still runs on every one. All values are
@@ -36,9 +37,14 @@ IPv4 indicators are only checked for arrival. The mock collector draws from the
 same RFC 5737 ranges and can emit the same address at any time, which would
 overwrite the document's `source` and `first_seen`.
 
+`test_misp.py` also needs MISP (`.\scripts\start.ps1 misp`). It runs one
+publisher pass itself instead of waiting for the service. Each run adds one new
+attribute to the MISP event `OSINT lab feed: lab-e2e-misp <day>`, and the
+connector carries it into OpenCTI if the `sync` profile is up.
+
 ## Each test targets a bug
 
 Every defect fixed on 2026-09-21 has a unit test that fails on the code before
 the fix. Against that code (`cfe9163`) the unit suite reports 14 failures and
 errors, and `test_extract` cannot even import there because `iso_timestamp` did
-not exist yet. After the fix, all 44 tests pass.
+not exist yet. After the fix, the whole suite passes.
