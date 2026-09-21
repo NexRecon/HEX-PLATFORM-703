@@ -22,6 +22,12 @@
 ## docker compose config fails on missing var
 - `.env` not created. Run `.\scripts\install.ps1` or `cp .env.example .env`.
 
+## "pull access denied" / "not found" for minio/minio or minio/mc
+- MinIO deleted both images from Docker Hub on 2026-09-11. Since 2026-09-21
+  the lab pulls them from `quay.io/minio/...` (same digests), so update your
+  checkout. An older `docker-compose.yml` only keeps working while the images
+  are still cached locally, and `docker image prune -a` removes them.
+
 ## Verify a single service health
 ```powershell
 docker inspect --format "{{.State.Health.Status}}" <container>

@@ -123,8 +123,13 @@ services:
     networks: [backend, collection]
     restart: unless-stopped
 
+  # MinIO comes from quay.io: on 2026-09-11 MinIO deleted minio/minio and
+  # minio/mc from Docker Hub, and a fresh install could no longer pull them.
+  # Checked on 2026-09-21: the quay.io images have the same digests as the ones
+  # the lab ran until then. The project itself was archived on 2026-04-25 and
+  # gets no fixes; replacing it is part of Phase 2 (docs/team-deployment.md).
   minio:
-    image: minio/minio:${MINIO_VERSION}
+    image: quay.io/minio/minio:${MINIO_VERSION}
     command: server /data --console-address ":9001"
     environment:
       - MINIO_ROOT_USER=${MINIO_ROOT_USER}
@@ -146,7 +151,7 @@ services:
 
   # one-shot: create buckets
   minio-setup:
-    image: minio/mc:latest
+    image: quay.io/minio/mc:RELEASE.2025-08-13T08-35-41Z   # the minio/mc:latest the lab ran (same digest)
     depends_on:
       minio: { condition: service_healthy }
     environment:
