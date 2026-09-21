@@ -63,7 +63,7 @@ class TorBotCollector(Collector):
             try:
                 html = fetcher.get_text(url)
             except Exception as e:                  # noqa: BLE001
-                log.error("onion %s unreachable: %s", url, e)
+                self.source_failed(url, e)
                 continue
 
             text = self._to_text(html)

@@ -9,7 +9,7 @@ import logging
 from urllib.parse import urlparse
 from xml.etree import ElementTree
 
-from collectors.framework import Collector, CollectorError, Fetcher, extract_iocs
+from collectors.framework import Collector, CollectorError, Fetcher, extract_iocs, iso_timestamp
 
 log = logging.getLogger("collector.rss")
 
@@ -43,7 +43,7 @@ class RssCollector(Collector):
                 xml = fetcher.get(feed_url)
                 records.extend(self._parse(xml, feed_url))
             except Exception as e:                  # noqa: BLE001 - one bad feed is not fatal
-                log.error("feed %s failed: %s", feed_url, e)
+                self.source_failed(feed_url, e)
         return records
 
     def _parse(self, xml_bytes, feed_url):
@@ -88,10 +88,12 @@ class RssCollector(Collector):
         iocs = []
         for record in records:
             text = f"{record.get('title','')}\n{record.get('content','')}"
+            # pubDate is RFC 822, which ES rejects; the raw item keeps it as-is
+            seen = iso_timestamp(record.get("published"))
             for ioc in extract_iocs(text):
                 iocs.append({**ioc,
                              "source": record["source"],
-                             "first_seen": record.get("published") or "",
+                             **({"first_seen": seen} if seen else {}),
                              "context_url": record.get("link"),
                              "context_title": record.get("title")})
         return [("IOC", iocs)] if iocs else []

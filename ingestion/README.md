@@ -52,7 +52,7 @@ later in NiFi, so the original is always recoverable.
 ```
 
 `data_type` is limited to what the platform has collectors for: `IOC`,
-`WEB_CONTENT`, `ONION_CONTENT`, `RSS_ITEM`.
+`WEB_CONTENT`, `ONION_CONTENT`, `RSS_ITEM`, `PASTE_ITEM`, `TELEGRAM_MESSAGE`.
 
 ## Deduplication
 
@@ -64,8 +64,11 @@ instead of duplicating:
 |---|---|
 | `IOC` | `ioc_type` + canonical value (same rules as `pipeline/process.py:normalize`) |
 | `WEB_CONTENT`, `ONION_CONTENT` | canonical URL + sha256(body) |
-| `RSS_ITEM` | source + guid/link |
+| `RSS_ITEM`, `PASTE_ITEM`, `TELEGRAM_MESSAGE` | source + guid/link/id; an item with none of them falls to the next row |
 | otherwise | source + item id, else sha256 of the canonical JSON |
+
+RSS 2.0 makes `guid` and `link` optional. Before the fallback, every such item in
+a feed got the same key and overwrote the previous one.
 
 ## Layout in MinIO
 
@@ -109,12 +112,12 @@ not the canvas, is the source of truth.
 3 SplitJson  $.events
 4 EvaluateJsonPath   envelope fields -> attributes
 4b EvaluateJsonPath  tags (JSON return; an array cannot be a scalar attribute)
-5 RouteOnAttribute   data_type == IOC ? -> 6 : -> parked/
-6 UpdateAttribute    value_normalized, ingest timestamp, tags default
+5 RouteOnAttribute   IOC -> 6 · page / post / message types -> 10 · other -> parked/
+6 UpdateAttribute    value_normalized, first_seen default, ingest timestamp, tags default
 7 RouteOnAttribute   lab-safety gate      -> dead-letter/ when it fails
 8 ReplaceText        build the ti-observables document
-9 PutElasticsearchJson  ti-observables, _id = event_id
-10 PutMongo             ingest_events, upsert on event_id   (branch from 7)
+9 PutElasticsearchJson  ti-observables, _id = event_id; a rejected document -> dead-letter/
+10 PutMongo             ingest_events, upsert on event_id   (IOCs from 7, content from 5)
 ```
 
 Normalization rules are **not** re-implemented here: the canonical value is
@@ -125,13 +128,25 @@ Step 7 is a defence-in-depth gate, not a formality: only RFC 5737 / RFC 2606
 reserved values reach storage. Anything else is dead-lettered even if the
 gateway accepted it structurally.
 
+Step 6 gives an IOC without a `first_seen` the collection time, because IOCs
+found inside a page usually carry no date of their own. A `first_seen` that is
+present but not ISO 8601 is still rejected by Elasticsearch, and step 9 then
+sends the document to `dead-letter/` and logs the reason as a NiFi bulletin.
+Until 2026-09-21 a rejected document went to `success` and vanished, while
+MongoDB kept the envelope, so the two stores could disagree without a trace.
+
+Rebuilding the group gives ListS3 an empty state, so every deploy re-reads all
+of `raw/`. That is safe - `event_id` turns it into upserts - but it takes longer
+as the bucket grows (1,021 batches took about two minutes), and every re-read
+document gets a new `ingested_at`.
+
 ## Storage mapping
 
 | Store | What it gets | Why |
 |---|---|---|
 | MinIO | the raw batch, dead letters, parked events | the original artifact, never rewritten |
 | Elasticsearch | `ti-observables` normalized IOC, `_id` = `event_id` | search and detection |
-| MongoDB | `ingest_events` (full envelope + provenance), `ingest_batches` | provenance and ingestion state |
+| MongoDB | `ingest_events` (full envelope + provenance, and the collected pages, posts and messages themselves), `ingest_batches` | provenance and ingestion state |
 
 The raw payload is stored once, in MinIO. Elasticsearch gets only the small
 normalized document; MongoDB keeps the envelope so every stored observable can
@@ -155,5 +170,10 @@ be traced back to `provenance.raw_object`.
 | 2 batches, 4 envelopes (2 unique IOCs sent twice) | 2 documents in `ti-observables`, 2 in `ingest_events` - dedup held |
 | `8.8.8.8`, `real-evil-site.com` | dead-lettered by the safety gate, never stored |
 | `203.0.113.77` | stored |
-| `WEB_CONTENT` event | parked under `parked/WEB_CONTENT/` |
+| `WEB_CONTENT` event | stored in `ingest_events` by the content route (it was parked before that route existed) |
 | malformed records (bad `ioc_type`, missing `value`) | dead-lettered at the gateway, replayable |
+| IOC with an RFC 822 `first_seen` | dead-lettered from step 9 with a bulletin; before the fix ES dropped it silently while MongoDB stored it |
+| full re-read after a redeploy: 1,021 batches, 11,554 events | 8,982 documents before and after, nothing duplicated |
+
+The five real collectors were verified through this path on fixtures; see
+[collectors/README.md](../collectors/README.md#verified).

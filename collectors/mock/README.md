@@ -34,5 +34,6 @@ across 4 simulated feeds, all accepted. Through NiFi they became **40 new
 documents** in `ti-observables` — the 6 duplicates collapsed onto the same
 `event_id`, which is the deduplication working on real collector output.
 
-The disabled real collectors under `collectors/torbot|ahmia|rss` are placeholders
-and must remain OFF in Phase 1 per [docs/security.md](../../docs/security.md).
+The real collectors (`rss`, `ahmia`, `torbot`, `paste`, `telegram`) are
+implemented but must remain OFF in Phase 1 per
+[docs/security.md](../../docs/security.md).

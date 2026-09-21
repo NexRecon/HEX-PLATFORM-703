@@ -33,6 +33,25 @@ COLLECTOR_RSS_FEEDS=https://example.org/feed.xml,https://another.test/rss
 | `paste` | `PASTE_ITEM` | paste / leak listings | source URLs |
 | `telegram` | `TELEGRAM_MESSAGE` | posts in channels the bot joined | `TELEGRAM_BOT_TOKEN` |
 
+## No route out in Phase 1
+
+Turning a source on does not let it reach the source. The `collectors` container
+is attached only to the `collection` network, which is `internal: true`, so
+outside names do not resolve and there is no route to the internet. Checked on
+2026-09-21: `api.telegram.org` does not resolve, and a TCP connect to
+`1.1.1.1:443` fails with "network is unreachable". The `tor` service sits on the
+same network, so as configured it cannot reach the Tor network either.
+
+That matches the Phase 1 rules, and it is the strongest guard here because it
+does not depend on collector code. An enabled source currently records a
+`failed` run with the resolution error in `source_errors`.
+
+Giving collection a way out is a Phase 2 decision. One way that keeps the other
+guards intact is an egress proxy behind its own compose profile, like `tor`. The
+proxy would also have to enforce the host allowlist and refuse private
+addresses, because name resolution would then happen on its side and not in the
+collector.
+
 ## Content and indicators are separate records
 
 A collector returns the item as it found it, and `derive()` hands back the
@@ -44,6 +63,11 @@ Indicators are extracted with `framework/extract.py`, which refangs `hxxp://`
 and `example[.]com` first, and skips a domain that is already inside a URL it
 reported.
 
+A derived IOC takes the item's own date as `first_seen`, converted to ISO 8601
+by `iso_timestamp` (an RSS `pubDate` is RFC 822, Telegram gives Unix time). When
+the source has no date, the field is left out and NiFi uses the collection
+time. Elasticsearch rejects any other date format.
+
 ## Guards that are code, not convention
 
 `framework/safety.py` applies to every collector:
@@ -51,6 +75,8 @@ reported.
 - **Egress allowlist** — a request may only reach a host the operator listed,
   and never one resolving to a private or loopback address. A poisoned feed
   entry cannot turn a collector into a probe of the lab's own services.
+  The fetcher follows redirects itself so that every hop is checked; when
+  `requests` followed them, a 302 from an allowed host reached MinIO.
 - **Redaction before storage** — private keys, JWTs, AWS/GitHub/Slack tokens,
   card numbers and `user:password` lines are masked before a record is handed
   on. Paste and Telegram are why this exists: the rules forbid keeping real
@@ -67,7 +93,7 @@ proxy that only exists when the `tor` compose profile is started.
 
 ```bash
 docker compose up -d collectors                     # mock only, by default
-docker compose --profile tor up -d tor collectors   # additionally allow .onion
+docker compose --profile tor up -d tor collectors   # .onion - needs a route out first (above)
 ```
 
 ```bash
@@ -76,13 +102,44 @@ python -m collectors.framework.runner --only rss --once
 ```
 
 Each pass records a document in MongoDB `collector_runs` with counts, origin and
-any error, so a source that is failing is visible without reading logs.
+a `status`: `ok`, `partial` when some sources failed, or `failed`. Each failing
+source is listed in `source_errors`, so a source that is failing is visible
+without reading logs. Before 2026-09-21 a feed that failed was only logged, and
+a collector whose every source was down reported `ok`.
+
+The Telegram bot token is masked in these errors. `requests` quotes the full URL
+in its error messages, and the token is part of that URL.
 
 ## Adding a source
 
 Subclass `Collector`, implement `fetch()`, optionally `derive()`, and add one
 line to `framework/registry.py`. Delivery, provenance, retries, dead-lettering
 and deduplication come from the ingestion layer — do not re-implement them here.
+When one of several sources fails, call `self.source_failed(source, error)` and
+carry on. Do not only log it.
+
+## Verified
+
+On 2026-09-21 each source ran once on fixtures through the real pipeline: the
+runner, redaction, `derive()`, the gateway, NiFi, Elasticsearch and MongoDB.
+Only the network was replaced. `Fetcher.get` returned the fixture, but
+`check_url` still ran on every URL.
+
+| source | collected | IOCs stored | notes |
+|---|---|---|---|
+| `rss` (RSS 2.0 + Atom) | 4 items | 4 | `first_seen` from `pubDate` / `<published>`; two items without guid or link stayed separate |
+| `ahmia` | 1 result | 1, plus 1 `.onion` URL refused by the gate | found nothing until `&amp;` in the result link was unescaped |
+| `torbot` | 2 pages | 2, plus 2 `.onion` URLs refused | followed the in-host link one level, skipped the off-host one, ignored `<script>` |
+| `paste` | 2 items | 3 | stored as `admin:[REDACTED_SECRET]` and `[REDACTED_AWS_KEY]`; the item without an id got a stable one |
+| `telegram` | 1 message | 2 | `first_seen` from the message's Unix time; the offset was not saved |
+
+Elasticsearch and MongoDB hold the same 12 IOCs. Not covered: live network
+access, which does not exist yet (see "No route out in Phase 1"), and Ahmia's
+real HTML. The parser was checked against the layout it expects, not against the
+live site.
+
+`.\scripts\test.ps1 -E2E` repeats this run, and the unit suite covers each
+collector's parsing on the same fixtures ([tests/](../tests/README.md)).
 
 ## Legal note
 

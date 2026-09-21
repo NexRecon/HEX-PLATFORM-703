@@ -33,6 +33,7 @@ def run_one(gw, collector):
            "started_at": started.isoformat(), "origin": None,
            "collected": 0, "accepted": 0, "rejected": 0, "batches": 0,
            "status": "ok", "error": None}
+    collector.source_errors = []
     try:
         records = collector.fetch()
         # after fetch: a collector may only know its origin once it has looked
@@ -75,9 +76,14 @@ def run_one(gw, collector):
             run["rejected"] += report["rejected"]
             run["batches"] += len(report["batches"])
 
-    log.info("%-10s collected=%d accepted=%d rejected=%d batches=%d",
+    if collector.source_errors:
+        run["source_errors"] = collector.source_errors
+        run["status"] = "partial" if run["collected"] else "failed"
+        run["error"] = f"{len(collector.source_errors)} source(s) failed"
+
+    log.info("%-10s collected=%d accepted=%d rejected=%d batches=%d status=%s",
              collector.name, run["collected"], run["accepted"],
-             run["rejected"], run["batches"])
+             run["rejected"], run["batches"], run["status"])
     run["finished_at"] = datetime.now(timezone.utc).isoformat()
     return run
 

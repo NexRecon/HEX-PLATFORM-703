@@ -122,7 +122,9 @@ All six collectors — mock, RSS, Ahmia, TorBot, Paste/Leak and Telegram — are
 implemented behind one contract in [collectors/README.md](collectors/README.md).
 Every source except `mock` is **disabled** until `COLLECTOR_<NAME>_ENABLED=true`
 and its source list is filled in; `.onion` retrieval additionally needs
-`docker compose --profile tor`.
+`docker compose --profile tor`. Even then nothing is fetched in Phase 1: the
+`collection` network has no route to the internet, and adding one is a Phase 2
+decision (see [No route out in Phase 1](collectors/README.md#no-route-out-in-phase-1)).
 
 The collectors hand their output to the ingestion layer, which wraps it in an
 event envelope (raw record kept verbatim) and writes it to MinIO. NiFi lists
@@ -135,6 +137,9 @@ Deploy or rebuild the NiFi flow with:
 ```powershell
 .\scripts\nifi_deploy.ps1
 ```
+
+Run the tests with `.\scripts\test.ps1`; `-E2E` adds a run through the live
+pipeline. See [tests/README.md](tests/README.md).
 
 ## 9. Dashboards
 

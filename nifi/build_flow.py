@@ -142,6 +142,9 @@ def processors(creds_id, es_id):
          {# canonical value is computed once, in ingestion/envelope.py, and carried
           # in dedup_key ("IOC|<type>|<canonical>") so NiFi cannot drift from it
           "value_normalized": "${dedup_key:substringAfter('|'):substringAfter('|')}",
+          # IOCs derived from a page often carry no date of their own, and ES
+          # rejects an empty date - fall back to when the collector saw it
+          "first_seen": "${first_seen:isEmpty():ifElse(${collection_timestamp},${first_seen})}",
           "nifi_ingested_at": "${now():format(\"yyyy-MM-dd'T'HH:mm:ss'Z'\",'GMT')}",
           "tags_json": "${raw_tags:isEmpty():ifElse('[]',${raw_tags})}"},
          {}, []),
@@ -185,6 +188,11 @@ def processors(creds_id, es_id):
          {"el-rest-fetch-index": ES_INDEX,
           "put-es-json-id-attr": "event_id",     # deterministic id -> upsert, not duplicate
           "put-es-record-index-op": "index",
+          # a document ES rejects inside a successful _bulk call (bad date,
+          # mapping clash) otherwise still goes to `success` and is lost without
+          # a trace; this sends it to `errors` -> dead letter and logs the reason
+          "put-es-json-error-documents": "true",
+          "put-es-record-log-error-responses": "true",
           "el-rest-client-service": es_id},
          {}, ["success"]),
 

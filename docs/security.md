@@ -27,9 +27,10 @@ rather than by absence (see [collectors/README.md](../collectors/README.md)):
 
 | Guard | Effect |
 |---|---|
+| `collection` network is `internal: true` | the collectors (and `tor`) have no route to the internet at all, whatever the settings; opening one is a Phase 2 decision |
 | `COLLECTOR_<NAME>_ENABLED` defaults to false | the runner never constructs a disabled source |
 | empty source list | an enabled collector with no feeds/queries/seeds collects nothing and reports it; there is no built-in target list |
-| egress allowlist | a request may only reach a configured host, never one resolving inside the lab |
+| egress allowlist | a request may only reach a configured host, never one resolving inside the lab; checked again on every redirect |
 | `tor` compose profile | off by default, so `.onion` retrieval has no proxy to dial |
 | redaction | credential-shaped text is masked *before* storage, so a public leak page cannot put real secrets in the platform |
 | rate limit + 2 MB cap | collection stays passive rather than becoming a crawl |

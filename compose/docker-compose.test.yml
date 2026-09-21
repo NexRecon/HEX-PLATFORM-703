@@ -1,0 +1,40 @@
+# ============================================================
+# Test runner - used by .\scripts\test.ps1; never started by `up`.
+#
+# A throwaway container of the collectors image with this checkout's
+# collectors/, ingestion/ and tests/ mounted read-only, so a change is tested
+# without rebuilding the image. It joins `collection` (MinIO, MongoDB, NiFi)
+# and `backend` (Elasticsearch) for the end-to-end suite; neither network has
+# a route to the internet, so no test can reach a real source.
+#
+#   docker compose -f docker-compose.yml -f compose/docker-compose.test.yml run --rm tests
+#
+# Paths are relative to the first -f file (docker-compose.yml), not to this one.
+# ============================================================
+name: osint-lab
+
+services:
+
+  tests:
+    build:
+      context: .
+      dockerfile: collectors/Dockerfile
+    image: osint-collectors:latest
+    profiles: ["test"]
+    command: ["python", "-m", "unittest", "discover", "-s", "tests/unit", "-t", ".", "-v"]
+    volumes:
+      - ./collectors:/app/collectors:ro
+      - ./ingestion:/app/ingestion:ro
+      - ./tests:/app/tests:ro
+    environment:
+      - MINIO_ENDPOINT=minio:9000
+      - MINIO_ROOT_USER=${MINIO_ROOT_USER}
+      - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD}
+      - MONGO_URI=mongodb://${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}@mongodb:27017
+      - MONGO_DB=${MONGO_DB}
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD}
+      - INGEST_SPOOL_DIR=/tmp/ingest-spool     # never the collectors' real spool
+      - PYTHONDONTWRITEBYTECODE=1
+    mem_limit: 512m
+    networks: [collection, backend]
+    restart: "no"

@@ -46,7 +46,7 @@ class AhmiaCollector(Collector):
                 html = fetcher.get_text(SEARCH_URL.format(query=query))
                 records.extend(self._parse(html, query))
             except Exception as e:                  # noqa: BLE001
-                log.error("query %r failed: %s", query, e)
+                self.source_failed(f"query {query!r}", e)
         return records
 
     def _parse(self, html, query):
@@ -71,6 +71,9 @@ class AhmiaCollector(Collector):
         """Ahmia links go through /search/redirect?redirect_url=<onion>."""
         if not href:
             return ""
+        # an attribute value is HTML: `&` arrives as `&amp;`, and parse_qs would
+        # then look for a key named `amp;redirect_url` and find nothing
+        href = unescape(href)
         if ".onion" in href and href.startswith("http"):
             return href
         params = parse_qs(urlparse(href).query)

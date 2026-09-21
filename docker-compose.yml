@@ -258,6 +258,8 @@ services:
 
   # Tor SOCKS proxy — only started with `--profile tor`; without it the torbot
   # collector has nothing to dial and .onion retrieval simply cannot happen.
+  # `collection` is internal, so as configured Tor cannot bootstrap either:
+  # giving it a route out is the Phase 2 egress decision (collectors/README.md).
   tor:
     build:
       context: .

@@ -10,6 +10,7 @@ short excerpt is kept rather than the whole dump. The value the platform keeps
 is the indicators, not the leaked data - storing that is what docs/security.md
 forbids.
 """
+import hashlib
 import json
 import logging
 from urllib.parse import urlparse
@@ -43,7 +44,7 @@ class PasteCollector(Collector):
                 body = fetcher.get_text(url)
                 records.extend(self._parse(body, url))
             except Exception as e:                  # noqa: BLE001
-                log.error("paste source %s failed: %s", url, e)
+                self.source_failed(url, e)
         return records
 
     def _parse(self, body, url):
@@ -57,8 +58,11 @@ class PasteCollector(Collector):
                 content = str(item.get("content") or item.get("text") or json.dumps(item))
             else:
                 ident, title, content = "", "", str(item)
+            # hashlib, not hash(): str hashes are salted per process, so the same
+            # paste would get a new id - and a new event_id - after every restart
+            digest = hashlib.sha256(content.encode("utf-8", "replace")).hexdigest()[:16]
             out.append({
-                "id": ident or f"{host}:{hash(content) & 0xffffffff:08x}",
+                "id": ident or f"{host}:{digest}",
                 "title": title,
                 # redacted here as well as in the runner: this source is the
                 # reason the redaction exists, so it should not rely on a caller

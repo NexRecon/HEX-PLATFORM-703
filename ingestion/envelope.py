@@ -73,8 +73,12 @@ def dedup_key(data_type, raw, source):
         return f"{data_type}|{url}|{digest}"
 
     if data_type in ("RSS_ITEM", "PASTE_ITEM", "TELEGRAM_MESSAGE"):
-        ident = raw.get("guid") or raw.get("link") or raw.get("id") or ""
-        return f"{data_type}|{source}|{ident}"
+        ident = raw.get("guid") or raw.get("link") or raw.get("id")
+        if ident:
+            return f"{data_type}|{source}|{ident}"
+        # RSS 2.0 makes guid and link optional; without the content-hash
+        # fallback below, every such item in a feed shared one key and each
+        # new one overwrote the last
 
     ident = raw.get("id") or raw.get("lab_id") or raw.get("external_id")
     if ident:

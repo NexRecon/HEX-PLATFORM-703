@@ -10,7 +10,7 @@ of re-reading (Telegram drops acknowledged updates after ~24h).
 """
 import logging
 
-from collectors.framework import Collector, CollectorError, Fetcher, extract_iocs
+from collectors.framework import Collector, CollectorError, Fetcher, extract_iocs, iso_timestamp
 
 log = logging.getLogger("collector.telegram")
 
@@ -65,7 +65,10 @@ class TelegramCollector(Collector):
             payload = fetcher.get_json(API_URL.format(token=self.config["token"],
                                                       offset=offset, limit=self.config["limit"]))
         except Exception as e:                      # noqa: BLE001
-            raise CollectorError(f"getUpdates failed: {e}") from None
+            # the token is part of the URL, and requests quotes the URL in its
+            # errors - unmasked it would land in collector_runs and the logs
+            reason = str(e).replace(self.config["token"], "[REDACTED_TOKEN]")
+            raise CollectorError(f"getUpdates failed: {reason}") from None
 
         if not payload.get("ok"):
             raise CollectorError(f"Telegram API error: {payload.get('description')}")
@@ -95,7 +98,9 @@ class TelegramCollector(Collector):
     def derive(self, records):
         iocs = []
         for record in records:
+            seen = iso_timestamp(record.get("date"))    # Unix seconds from the Bot API
             for ioc in extract_iocs(record.get("content", "")):
                 iocs.append({**ioc, "source": record["source"],
+                             **({"first_seen": seen} if seen else {}),
                              "context_title": record.get("channel_title")})
         return [("IOC", iocs)] if iocs else []

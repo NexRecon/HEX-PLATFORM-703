@@ -33,6 +33,8 @@ class Collector(ABC):
     def __init__(self, env=None):
         self.env = env or os.environ
         self.config = self.load_config()
+        #: sources that failed during the current fetch(); reset by the runner
+        self.source_errors = []
 
     # ------------------------------------------------------------- config
 
@@ -59,7 +61,19 @@ class Collector(ABC):
 
         Raise CollectorError for an expected failure (source down, bad
         credentials). The runner logs it and moves to the next collector.
+        When one of several sources fails, call source_failed() and go on.
         """
+
+    def source_failed(self, source, error):
+        """Record one source failing without abandoning the others.
+
+        Swallowing it in fetch() alone made a collector whose every source was
+        unreachable report status=ok with nothing collected; the runner puts
+        these into the run record instead.
+        """
+        log.error("%s: source %s failed: %s", self.name, source, error)
+        self.source_errors.append({"source": str(source),
+                                   "error": f"{type(error).__name__}: {error}"})
 
     def derive(self, records):
         """Extra record sets derived from what was collected.

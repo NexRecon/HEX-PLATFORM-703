@@ -7,8 +7,12 @@ so `example[.]com` and `example.com` produce the same IOC.
 The ioc_type values match the rest of the platform exactly - domain, ipv4, url,
 email, sha256, md5 - so extracted IOCs flow through the same envelope, gate and
 index as the synthetic ones.
+
+`iso_timestamp` does the same for the date an IOC is attributed to.
 """
 import re
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 _DEFANG = [
     (re.compile(r"\[\.\]|\(\.\)|\{\.\}"), "."),
@@ -36,6 +40,33 @@ def refang(text):
     for pattern, replacement in _DEFANG:
         out = pattern.sub(replacement, out)
     return out
+
+
+def iso_timestamp(value):
+    """ISO 8601 (UTC) form of a source timestamp, or None if it does not parse.
+
+    Sources publish dates as RFC 822 (RSS pubDate), RFC 3339 (Atom) or Unix
+    epoch seconds (Telegram). ti-observables accepts only the ISO form and
+    rejects the whole document otherwise, so a derived IOC should carry this
+    value as first_seen, or no first_seen at all - NiFi then uses the
+    collection time.
+    """
+    if value is None or value == "":
+        return None
+    try:
+        if isinstance(value, (int, float)):
+            dt = datetime.fromtimestamp(value, tz=timezone.utc)
+        else:
+            text = str(value).strip()
+            try:
+                dt = datetime.fromisoformat(text)
+            except ValueError:
+                dt = parsedate_to_datetime(text)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).isoformat()
 
 
 def extract_iocs(text, *, limit=200):
