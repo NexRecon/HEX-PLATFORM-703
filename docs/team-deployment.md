@@ -1,0 +1,457 @@
+# Team Deployment (Phase 2) — Design
+
+> **Status: design only**, for milestone `v0.5-team-ready`. Nothing here is built
+> yet, and nothing here changes the running lab. Written on 2026-09-21 against the
+> lab on `master` (`2ebbd42`). Facts marked *checked* were verified that day
+> (dates are UTC).
+
+## Summary
+
+The team deployment keeps the pipeline the lab already has: collectors → object
+store → NiFi → Elasticsearch/MongoDB → MISP → OpenCTI, watched by the alerter and
+Wazuh. What changes is where it runs and who can reach it. It moves off one laptop
+onto servers the team reaches through a VPN, with these properties:
+
+- people log in once, with MFA, on personal accounts that carry roles;
+- every connection that crosses a machine is encrypted;
+- collectors reach the internet only through an allowlisting proxy, and can only
+  write what they collect;
+- logs from every part end up in one place;
+- deployments come from CI;
+- secrets stop living in a plaintext file.
+
+Four findings from the lab shape the design more than that list does:
+
+1. **Four components are out of support** (*checked*). NiFi 1.x support ended on
+   2024-12-08. On Elasticsearch/Kibana 8.x, only 8.19 still gets fixes. RabbitMQ 3.13
+   support ended on 2024-09-17. MinIO's project was archived on 2026-04-25, and its
+   images were removed from Docker Hub on 2026-09-11. A server a team depends on
+   cannot start on these, so upgrades come first ([§11](#11-upgrades-first)).
+2. **Every service logs in to every store it touches as that store's admin.** NiFi,
+   OpenCTI and the alerter use `elastic`, the superuser. The collectors, NiFi,
+   OpenCTI and the alerter use MinIO's root key. The collectors, NiFi, the alerter
+   and `misp-publisher` use MongoDB's root user. The worker and the connector use the
+   OpenCTI admin token, and the publisher and the connector use the MISP admin key.
+   So one leaked collector credential opens every data store today
+   ([§5](#5-roles-and-service-accounts)).
+3. **Collectors write straight into MongoDB.** Run reports, collector state and the
+   batch registry go there, as root. A collector on another machine would need a
+   password that opens the whole database. The gateway has to stop doing this before
+   any collector moves ([§7](#7-real-data-collectors-egress-the-gate)).
+4. **The repository has no remote.** Its only copies are on this laptop, and in
+   `backups/` on the same disk ([§10](#10-code-ci-and-deployment)).
+
+## 1. Decisions for the owner
+
+These are not engineering choices. The design needs an answer to each one, and the
+rest of this document assumes the recommendation.
+
+| # | Decision | Recommendation | Holds up |
+|---|---|---|---|
+| D1 | Collect real data at all, i.e. leave Phase 1. This needs a legal review of each source: its terms of use, the personal data it carries, and the law where the servers and the team are | Yes. Start with published threat feeds only ([§7.5](#75-first-sources)). Forums, pastes, Telegram and `.onion` each get their own review later | §7 |
+| D2 | Where it runs, and how much downtime is acceptable | Three machines: platform 48 GB, monitoring 16 GB, collector 2–4 GB ([§2](#2-topology-and-sizing)). No high availability. Service back within 4 hours, and at most one day of data lost ([§9](#9-backups-restore-availability)) | everything |
+| D3 | How the team reaches it | WireGuard. Only the VPN port faces the internet | §3 |
+| D4 | Identity provider | Keycloak, self-hosted | §4 |
+| D5 | What replaces MinIO | SeaweedFS, if the end-to-end suite passes against it. If it does not, the `pgsty/minio` fork as a bridge | §7, §11 |
+| D6 | Where the code lives and CI runs | A private GitHub repository with Actions, and a runner inside the VPN for deploy jobs. Forgejo, self-hosted, if the code must stay on your own servers | §10 |
+| D7 | Kibana logins | Stay on the free Basic licence: SSO with MFA in front of Kibana, then a personal Kibana account ([§4](#4-identity-one-login-mfa-personal-accounts)). A Platinum licence removes the second login. So does OpenSearch, but that means migrating the search store | §4 |
+| D8 | Rules for real data: default TLP, how long each kind of data is kept, and what personal data may be stored | Default TLP:AMBER. Keep raw batches 90 days, and observables and alerts 1 year. From personal channels, keep the indicators and a link, not the message text | §7 |
+| D9 | Tor / `.onion` | Stays off. If it is ever needed, it runs on its own isolated machine, never on the platform | §7 |
+
+## 2. Topology and sizing
+
+```mermaid
+flowchart LR
+  subgraph T[Analysts]
+    U[browser + WireGuard client]
+  end
+  subgraph C[ti-core - the platform]
+    RP[Caddy: TLS, routing] --> KC[Keycloak]
+    RP --> OP[oauth2-proxy] --> KB[Kibana]
+    RP --> OCTI[OpenCTI]
+    RP --> MISP[MISP]
+    RP --> NIFI[NiFi]
+    S3[(object store)] --> NIFI
+    NIFI --> ES[(Elasticsearch)]
+    NIFI --> MGO[(MongoDB)]
+    MGO --> PUB[misp-publisher] --> MISP --> OCTI
+    ES --> ALR[alerter]
+  end
+  subgraph W[ti-watch - monitoring]
+    WZ[Wazuh manager, indexer, dashboard]
+  end
+  subgraph K[ti-collect - collection]
+    COL[collectors] --> EG[egress proxy: allowlist]
+  end
+  U -- WireGuard --> RP
+  U -- WireGuard --> WZ
+  EG --> NET((allowlisted sources))
+  COL -- WireGuard, S3 write only --> S3
+  C -. Wazuh agent .-> WZ
+  K -. Wazuh agent .-> WZ
+```
+
+Why three machines:
+
+- **ti-watch is separate** because a watcher that falls over with what it watches
+  reports nothing. In the lab, Wazuh sharing the platform's memory is what killed
+  NiFi, OpenCTI and three other containers on 2026-09-20 (exit 137).
+- **ti-collect is separate** because it is the only machine that talks to the
+  internet, and what it fetches is untrusted. If it is compromised, the attacker
+  holds one write-only key per collector and nothing else.
+
+The sizes below start from the lab's own memory limits (summed from the compose
+files, *checked*) and scale them for real data. Treat them as starting points, and
+measure again after a month of real data.
+
+| Machine | Service | Lab limit | Team | Why the change |
+|---|---|---|---|---|
+| ti-core (8 vCPU, 48 GB, 1 TB NVMe) | Elasticsearch | 2 GB | 8 GB (4 GB heap) | it holds the pipeline's indices **and** OpenCTI's |
+| | Kibana | 1.5 GB | 1.5 GB | |
+| | NiFi | 2 GB | 4 GB | real volumes |
+| | MongoDB | 1 GB | 2 GB | |
+| | object store | 0.5 GB | 1 GB | |
+| | Redis | 0.4 GB | 0.5 GB | |
+| | OpenCTI, worker, RabbitMQ, connector | 3.5 GB | 6 GB | a second worker |
+| | MISP, its database and cache, publisher | 4.1 GB | 4.1 GB | |
+| | alerter | 0.1 GB | 0.1 GB | |
+| | Keycloak and its PostgreSQL, Caddy, oauth2-proxy | — | 2 GB | new |
+| | **total** | | **≈ 29 GB** | the rest of the 48 GB is file cache for Elasticsearch |
+| ti-watch (4 vCPU, 16 GB, 500 GB) | Wazuh manager, indexer, dashboard | 4 GB | 8 GB (2 GB indexer heap) | logs from all three machines ([§8](#8-logs-and-monitoring-in-one-place)) |
+| ti-collect (2 vCPU, 2–4 GB, 40 GB) | collectors, egress proxy, Wazuh agent | 0.5 GB | 1 GB | |
+
+**Docker access is root access.** Membership of the `docker` group is equivalent to
+root on the host, so only the engineers and the CI deploy user get it. Docker use is
+audited with the CIS Docker Benchmark's auditd rules, and the audit log goes to
+Wazuh. The lab shows why this matters: on 2026-09-21 its `tor` container was started
+three times from outside the working session, and nobody could say by whom.
+
+## 3. Access: VPN, reverse proxy, TLS
+
+- **VPN.** Only WireGuard's UDP port faces the internet, and SSH is reachable through
+  the VPN only. There is one WireGuard peer per person and device, so revoking a
+  laptop revokes exactly that laptop.
+- **One entry point.** Caddy listens on the VPN address only, with one name per tool
+  (`kibana.`, `opencti.`, `misp.`, `nifi.`, `wazuh.`, `sso.` under a domain you own).
+  The lab's loopback ports disappear, and Caddy is the only thing that publishes a
+  port.
+- **Certificates.** These names resolve only inside the VPN, so the usual ACME HTTP
+  challenge cannot reach them. Recommended: a real domain with the ACME DNS
+  challenge. That gives publicly trusted certificates and no browser warnings; the
+  DNS provider's API token goes in the secrets store. Alternative: a private CA
+  (Caddy's internal CA, or step-ca) whose root certificate every analyst installs.
+- **Inside.** Every connection that leaves a machine uses TLS: collectors to the
+  object store, Wazuh agents to the manager (already TLS), and analysts to Caddy.
+  Between containers on one machine, traffic stays on internal Docker networks, as
+  today. Elasticsearch's HTTP TLS (`xpack.security.http.ssl`, off in the lab) comes
+  on when Elasticsearch gets a second node or a second host.
+- NiFi, MISP and the Wazuh dashboard already serve HTTPS, and Caddy re-encrypts to
+  them. Behind Caddy, NiFi also needs its public name in `nifi.web.proxy.host`.
+
+## 4. Identity: one login, MFA, personal accounts
+
+Keycloak runs one realm for the team, and MFA (TOTP or a security key) is required
+for everyone. Membership of a Keycloak group is the role
+([§5](#5-roles-and-service-accounts)), and each tool reads it from the login token.
+
+| Tool | Single sign-on | How | Role taken from |
+|---|---|---|---|
+| OpenCTI | yes | OpenID Connect | token groups → OpenCTI groups |
+| MISP | yes | MISP's OIDC plugin (the `OIDC_*` settings of misp-docker) | token roles → MISP roles (`OIDC_ROLES_MAPPING`); organisation from `OIDC_DEFAULT_ORG` |
+| NiFi | yes | OpenID Connect, with the groups claim `nifi.security.user.oidc.claim.groups` (since 1.19) | claim groups → NiFi groups → policies |
+| Wazuh dashboard | yes | OpenSearch security plugin, OpenID Connect | backend roles → role mapping |
+| Kibana | **no**: on the Basic licence (*checked*: the lab runs `basic`), OIDC and SAML are paid features | Caddy and oauth2-proxy require a Keycloak login with MFA before Kibana loads. The person then logs in to Kibana with a personal Kibana account | Kibana roles, created by a script from Keycloak group membership |
+| object store console | depends on D5 | | engineers only |
+
+- **Built-in admin accounts are for break-glass only.** Nobody logs in as `elastic`,
+  the MISP admin, the OpenCTI admin or NiFi's single user. Each gets a long random
+  password in the secrets store, and using one raises an alert
+  ([§8](#8-logs-and-monitoring-in-one-place)).
+- **Leaving the team** takes three steps, and the runbook lists them: disable the
+  Keycloak account, which closes every tool behind SSO at once; remove the Kibana
+  account, which the same sync script does; delete the person's WireGuard peer.
+
+## 5. Roles and service accounts
+
+### People
+
+There is one Keycloak group per role.
+
+| Role | Who | Kibana | OpenCTI | MISP | NiFi | Wazuh |
+|---|---|---|---|---|---|---|
+| `analyst` | works the intelligence | read `ti-*` and the dashboards | read, create, edit | create events in the team's organisation; cannot publish | — | — |
+| `lead` | decides what is trusted and shared | as analyst | also delete and manage reports | publish (the review step below) | view | — |
+| `engineer` | runs the platform | admin | admin | organisation admin | view and operate; changes only through CI | read |
+| `security` | watches the platform | read `ti-alerts` | — | — | — | admin |
+| `auditor` | reviews | read | read | read | view | read |
+
+**Publishing is the review step.** Today `misp-publisher` creates MISP events
+unpublished, and the connector imports unpublished events as well
+(`MISP_IMPORT_ONLY_PUBLISHED=false`). With real data, the connector imports
+**published** events only, so nothing reaches OpenCTI until a lead has looked at a
+source's daily event and published it. There is one event per source per day, so
+this comes to a handful of decisions a day.
+
+**Nobody gets write access to the NiFi canvas.** The flow is generated by
+`nifi/build_flow.py`, and a deploy replaces any change made on the canvas. A flow
+change is a pull request.
+
+### Services
+
+Each service gets its own account, with only what it uses.
+
+| Service | Today | Team |
+|---|---|---|
+| collectors | MinIO root, MongoDB root | one object-store key per collector, write-only under its own prefixes ([§7.2](#72-one-key-per-collector)) |
+| NiFi | MinIO root, `elastic`, MongoDB root | object store: read `raw-data/raw/`, write `dead-letter/` and `normalized-data/`. Elasticsearch: write to `ti-observables*`. MongoDB: write `ingest_events` |
+| alerter | `elastic`, MinIO root, MongoDB root | Elasticsearch: read `ti-observables*` and `ti-indicators*`, create in `ti-alerts*`. Object store: read `dead-letter/`. MongoDB: read `ingest_events` and `collector_runs`, read/write `alerter_state` |
+| misp-publisher | MongoDB root, MISP admin key | MongoDB: read `ingest_events`, read/write `publisher_state`. MISP: a user that can add events but not publish them |
+| OpenCTI | `elastic`, MinIO root, the core's Redis | Elasticsearch: its own index prefix only; its own bucket and key; its own Redis user |
+| worker, connector-misp | OpenCTI admin token; the connector also has the MISP admin key | their own OpenCTI accounts; the connector's MISP key is read-only |
+| Wazuh | vendor demo passwords, written into `wazuh/single-node/docker-compose.yml` | generated passwords from the secrets store. Note: `.env.example`'s `WAZUH_INDEXER_PASSWORD` and `WAZUH_API_PASSWORD` are read by nothing today |
+
+None of this needs a paid licence. Elasticsearch roles with index privileges are
+part of Basic, MongoDB's community edition has collection-level custom roles, and
+both object-store candidates in D5 support per-prefix policies.
+
+## 6. Secrets
+
+**Today.** Every password and key is in `.env`, in plain text, generated by
+`install.ps1` and ignored by git. The Wazuh passwords are the vendor's demo values,
+written into the compose file. Secrets also leak into places nobody looks:
+
+- environment variables are visible to anyone who can run `docker inspect`;
+- Compose writes the value of `${ELASTIC_PASSWORD}` into Elasticsearch's health check
+  when it creates the container. The password is then part of the container's
+  configuration, and Docker repeats it in an exec event every 15 seconds. That is
+  why the lab's `docker-events` proxy drops exec events;
+- `backup.ps1` includes `.env` and Wazuh's TLS keys by default, in an unencrypted
+  tar.gz.
+
+**Team:**
+
+- **Store.** Use SOPS with age keys. Secrets are kept encrypted in the repository
+  (`secrets/*.enc.yaml`), and are decrypted only on the target machine at deploy
+  time. Containers get them as Compose `secrets:` files under `/run/secrets`, not as
+  environment variables:
+  - images that read `*_FILE` variables (Elasticsearch, MongoDB, MariaDB) use those;
+  - the lab's own Python services learn to read them;
+  - everything else gets a small entrypoint wrapper.
+
+  A vault server (OpenBao or Vault) is the next step if the platform grows past a few
+  machines, or needs short-lived database credentials. For three machines, it is one
+  more stateful service to keep alive.
+- **Health checks stop carrying passwords.** Writing `$$ELASTIC_PASSWORD` makes the
+  shell inside the container expand the variable at run time, instead of Compose
+  writing the value into the configuration. Better still, a `healthcheck` user with
+  only the `monitor` privilege.
+- **Rotation.** Every credential is regenerated at cut-over, because all of them have
+  lived in a plain file on a laptop. After that, rotate yearly, and immediately when
+  someone with access leaves.
+- **Backups** are encrypted, with the key kept apart from them
+  ([§9](#9-backups-restore-availability)).
+
+## 7. Real data: collectors, egress, the gate
+
+**The contract stays.** A collector hands records to the gateway, which writes
+`raw-data/raw/<collector>/<date>/<batch>.json`, and everything after the bucket is
+unchanged. That contract is what lets collectors move to another machine at all.
+
+### 7.1 The gateway without MongoDB
+
+Today the gateway writes run reports (`collector_runs`), the batch registry
+(`ingest_batches`) and Telegram's offset (`collector_state`) straight into MongoDB.
+In the team layout:
+
+- run reports and batch records become objects too (`raw-data/runs/<collector>/…`).
+  A small NiFi branch copies them into MongoDB, and the alerter's collector-failure
+  rule reads them there as it does today;
+- a collector's own state, such as Telegram's offset, stays on the collector machine
+  in a local volume.
+
+### 7.2 One key per collector
+
+Each collector gets its own object-store key, which may only *write* under that
+collector's own prefixes. It cannot list, read or delete. A stolen key lets someone
+add junk, which the gate and the dead-letter handling already deal with. It does not
+let them read the intelligence or erase what was collected. Versioning on
+`raw-data` keeps an overwritten object recoverable.
+
+### 7.3 Egress
+
+The collector machine's firewall denies all outbound traffic except to the egress
+proxy, so the proxy is the only way out. The proxy:
+
+- allows only an explicit list of the configured source hosts, over HTTPS (`CONNECT`
+  to port 443) only;
+- refuses private, loopback and link-local addresses *after* resolving the name. As
+  [collectors/README.md](../collectors/README.md) points out, once name resolution
+  happens in the proxy, this check has to live there too;
+- logs every request, allowed or refused, to Wazuh.
+
+Recommended: Smokescreen, which is built for exactly this and refuses internal
+addresses by default. Squid with `dst` ACLs is the familiar alternative. The
+collectors' own allowlist (`framework/safety.py`) stays as a second layer. The
+`collection` network stays internal, and the proxy is the only thing on it with a
+second network.
+
+### 7.4 The gate for real data
+
+The NiFi lab-safety gate accepts only RFC 5737 addresses, `.example`/`.test` names
+and hashes, so every real indicator goes to dead-letter. In Phase 1 that is its job.
+For real data it is replaced by a real-data gate, chosen per environment and never
+per record. The real-data gate:
+
+- keeps the same structural checks;
+- drops or flags known-benign values using MISP's warning lists: private ranges,
+  public DNS resolvers such as 8.8.8.8, large CDNs and cloud ranges, and top domains;
+- gives every record its source, a TLP (D8), and a confidence based on how reliable
+  the source is;
+- refuses synthetic `LAB-*` data. The mock collector runs in the lab/staging only,
+  and lab data and real data never share an index.
+
+### 7.5 First sources
+
+Start with structured, published threat feeds:
+
+- **abuse.ch** (URLhaus, ThreatFox, Feodo Tracker, MalwareBazaar). These are free
+  with an Auth-Key, under fair-use terms. Commercial use may need a paid plan, and
+  the D1 review has to settle that. The feeds are CSV/JSON rather than RSS, so this
+  needs one new small collector (`feed`) built on the existing framework.
+- **Vendors' research blogs**, through the existing RSS collector. Keep the link and
+  the extracted indicators, not the article text.
+
+Forums, paste sites, Telegram and `.onion` come later, each after its own review.
+They carry personal data, and their terms of use differ.
+
+## 8. Logs and monitoring in one place
+
+The Wazuh indexer on ti-watch holds the logs, since it already stores, searches,
+retains and alerts. The platform's own Elasticsearch should not keep the record of
+what happens to the platform.
+
+| Source | Collected by | For |
+|---|---|---|
+| Caddy access log, with the SSO user | Wazuh agent (file) | who opened what; bursts of 401/403 |
+| Keycloak events: logins, failures, MFA, admin changes | agent | attacks on accounts; admin changes |
+| Docker events (lifecycle and health) | agent, through the filtered proxy, as in the lab | starts, out-of-memory kills, unhealthy containers, unknown containers |
+| container logs of the platform services | agent (Docker's json-file logs) | errors, NiFi bulletins, alerter and publisher output |
+| egress proxy log | agent on ti-collect | every outbound request, refusals first |
+| file integrity of the deployed configuration: compose files, Caddy and Keycloak config | agent (syscheck), as in the lab | configuration drift |
+| sshd, sudo, Docker use (auditd) | agent | who used the machine, and Docker |
+
+New rules, next to the lab's 1001xx rules:
+
+| Event | Level |
+|---|---|
+| a built-in admin account is used (`elastic`, MISP admin, OpenCTI admin) | 10 |
+| the egress proxy refuses a request | 7 |
+| the egress proxy refuses many requests in a row | 10 |
+| repeated Keycloak login failures for one account | 10 |
+| a container starts from an image CI did not build or pin (the successor of rule 100101) | 10 |
+
+- **Nothing that holds a secret is shipped.** That is the lesson of the exec events
+  ([§6](#6-secrets)).
+- **Retention:** 90 days searchable, and a year compressed.
+- **Notifications:** alerts at level 10 and above go out by mail or chat, through the
+  alerter's SMTP/webhook settings (empty until Phase 2) and Wazuh's own integrations.
+
+## 9. Backups, restore, availability
+
+**No high availability in the first team version.** It would take three
+Elasticsearch nodes, a MongoDB replica set, a distributed object store, and clustered
+Redis and RabbitMQ for OpenCTI. That is about three times the hardware, for a team
+that can live with a few hours of downtime. Instead:
+
+- **Targets (part of D2).** At most 24 hours of data lost, and service back within
+  4 hours.
+- **Nightly backups, with each database's own tool:**
+  - snapshots of Elasticsearch and the Wazuh indexer;
+  - `mongodump`;
+  - `mysqldump` for MISP's MariaDB;
+  - a PostgreSQL dump for Keycloak;
+  - a mirror of the object-store buckets, OpenCTI's files included.
+
+  `backup.ps1` tars live volumes, which its own header warns can be inconsistent for
+  a running database. It stays for the lab.
+- **Off the machine.** Backups are encrypted (restic) and go to a second location
+  outside the hosting provider.
+- **Restore test.** Once a month, restore into staging and time it. That keeps the
+  4 hours a measurement, not a hope.
+
+## 10. Code, CI and deployment
+
+The repository has no remote today. The first step is to push it to the D6 host and
+protect the default branch: changes by pull request only, with one review and green
+CI, and no direct pushes.
+
+On every pull request:
+
+1. **Unit tests:** the same `tests/unit` suite that `scripts/test.ps1` runs (86
+   tests, a second or two).
+2. **Build** the lab's own images (collectors, alerter, misp-publisher, Wazuh agent),
+   tagged with the commit. Base images are pinned by digest. The MinIO episode
+   (2026-09-11) is what happens to a tag you do not control.
+3. **Scan** the images with Trivy and record what is inside them (SBOM). Fail on
+   critical or high findings that have a fix.
+4. **Wazuh rules:** keep sample Docker and FIM events in the repository, captured
+   from the scenarios checked on 2026-09-21, and run them through `wazuh-logtest`. A
+   rule that stops matching fails the build.
+5. **Staging:** bring up the lab itself (synthetic data, lab gate on) and run
+   `tests/e2e`.
+
+**On merge,** images go to a private registry and staging is redeployed.
+
+**Production** deploys from a tag, after a manual approval, run by the runner inside
+the VPN: `pull`, `up`, then `nifi_deploy`, `build_dashboard` and the index templates.
+A template change also needs `PUT _mapping` on the existing indices
+([deployment.md](deployment.md)).
+
+## 11. Upgrades first
+
+All statuses were *checked* on 2026-09-21. Upgrade one component at a time, in the
+lab, and run the end-to-end suite after each.
+
+| Component | Lab | Status | Target |
+|---|---|---|---|
+| NiFi | 1.28.0 | 1.x support ended 2024-12-08; the last 1.x release is 1.28.1 | 2.x. The flow uses only standard processors, with no scripts, variables or templates, and `build_flow.py` rebuilds it. The work is checking each type and property there against NiFi 2, then running the end-to-end suite |
+| Elasticsearch, Kibana | 8.15.0 | 8.x is maintained until 2027-01-15, but only its last minor, 8.19, still gets fixes | 8.19 first (same major, the smallest step); 9.x as a separate project |
+| RabbitMQ | 3.13 | community support ended 2024-09-17 | the 4.x release that the chosen OpenCTI version supports |
+| MinIO | release of 2024-08-17 | project archived 2026-04-25; images removed from Docker Hub 2026-09-11. The lab now pulls identical ones from quay.io | D5 |
+| OpenCTI and its connector | 6.2.18 | a 2024 release | the current release, with its matching connector |
+| Wazuh | 4.9.0 | the current line is 4.14 | the current 4.x. The DockerListener patch refuses to apply to changed upstream code, so the upgrade shows whether it is still needed |
+| MongoDB | 7.0 | supported until 2027-08-31 | keep; 8.0 later |
+| Redis | 7.4 | supported until 2029-12-01 | keep |
+
+## 12. Order of work
+
+Each step ends with a check that shows it worked.
+
+| # | Step | Done when |
+|---|---|---|
+| 0 | MinIO images from quay.io | done on 2026-09-21: digests identical; unit and end-to-end suites pass |
+| 1 | Remote repository and CI: unit tests, image builds, scans | a pull request shows green checks |
+| 2 | Upgrades ([§11](#11-upgrades-first)), in the lab | the end-to-end suite, the dashboards and the Wazuh scenarios pass after each one |
+| 3 | Service accounts ([§5](#5-roles-and-service-accounts)), secrets as files ([§6](#6-secrets)), rotation; still in the lab | every service works with its own account; nothing uses the admin accounts |
+| 4 | Gateway without MongoDB, one key per collector ([§7.1–7.2](#71-the-gateway-without-mongodb)) | a collector delivers a batch with only its key, and is refused when it tries to list, read or delete |
+| 5 | Servers: WireGuard, Caddy, Keycloak, SSO for each tool, MFA | a test user in each group sees exactly their row of the §5 table, and disabling the user closes everything |
+| 6 | Logs on ti-watch, and the new rules ([§8](#8-logs-and-monitoring-in-one-place)) | each new rule fires on a staged event |
+| 7 | Backups, and a timed restore into staging ([§9](#9-backups-restore-availability)) | the restore time is measured |
+| 8 | Real data, only after D1 and D8: collector machine, egress proxy, real-data gate, first feeds ([§7](#7-real-data-collectors-egress-the-gate)) | an allowlisted feed arrives end to end; a host that is not on the list, and a private address, are refused at the proxy and show up in Wazuh |
+| 9 | Onboarding: accounts, VPN profiles, a one-page runbook | a new analyst gets from nothing to the dashboards with the runbook alone |
+
+Steps 1–4 need no servers, and change nothing for anyone but the lab.
+
+## 13. Risks and open points
+
+- **No high availability.** If ti-core fails, the platform is down for hours
+  ([§9](#9-backups-restore-availability)). D2 decides whether that is acceptable.
+- **`pgsty/minio` is one person's fork,** kept for supply-chain continuity. It is fine
+  as a bridge, not as a destination.
+- **Kibana's double login** is the first thing people will notice (D7).
+- **Turning egress on is a risk in two ways at once.** The platform starts fetching
+  third-party content, which is legal exposure, and that content is untrusted input.
+  The D1 review is not a formality, and ti-collect is treated as the most exposed
+  machine.
+- **The lab stays.** It keeps synthetic data and the lab gate, serves as the CI
+  staging environment, and never receives real data.

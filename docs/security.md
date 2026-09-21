@@ -62,3 +62,7 @@ Details: [wazuh/README.md](../wazuh/README.md).
 - No internet exposure, no reverse proxy, no public DNS.
 - No multi-user RBAC / central auth (Phase 2).
 - No real Tor exit collection.
+
+How Phase 2 would add them, and what the lab would have to change first (every
+service logs in to its stores as their admin; collectors write to MongoDB as
+root), is in [team-deployment.md](team-deployment.md).
