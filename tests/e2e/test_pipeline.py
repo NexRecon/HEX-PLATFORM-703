@@ -73,6 +73,17 @@ BAD_DATE = {"lab_id": "LAB-E2E-BADDATE", "ioc_type": "sha256",
             "first_seen": "Mon, 21 Sep 2026 06:00:00 GMT", "tags": ["lab-e2e"], "lab": True}
 BAD_DATE_ID = ioc_id("sha256", BAD_DATE["value"])
 
+# threat context, as the mock collector's records carry it; the real collectors'
+# IOCs above carry none and must leave these fields empty
+CONTEXT = {"lab_id": "LAB-E2E-CONTEXT", "ioc_type": "sha256",
+           "value": hashlib.sha256(b"lab-e2e-context").hexdigest(),
+           "first_seen": "2026-09-21T04:00:00+00:00", "severity": "critical", "confidence": 90,
+           "threat_actor": "LAB-APT-01", "malware": "LAB-MALWARE-Xeno",
+           "campaign": "LAB-CAMPAIGN-001", "mitre_technique": "T1059",
+           "tags": ["lab-e2e"], "lab": True}
+CONTEXT_ID = ioc_id("sha256", CONTEXT["value"])
+CONTEXT_FIELDS = ("severity", "confidence", "threat_actor", "malware", "campaign", "mitre_technique")
+
 
 class Pipeline(unittest.TestCase):
 
@@ -101,6 +112,7 @@ class Pipeline(unittest.TestCase):
                 record_run(cls.gw, run)
                 cls.runs[collector.name] = run
         cls.gw.emit([BAD_DATE], collector="e2e", source="lab-e2e-bad-date", data_type="IOC")
+        cls.gw.emit([CONTEXT], collector="e2e", source="lab-e2e-context", data_type="IOC")
 
         cls.mongo = MongoClient(os.environ["MONGO_URI"], serverSelectionTimeoutMS=5000)[
             os.environ.get("MONGO_DB", "osint")]
@@ -109,13 +121,16 @@ class Pipeline(unittest.TestCase):
     @classmethod
     def observe(cls):
         ids = ([ioc_id(t, v) for t, v, _, _ in EXPECTED]
-               + [ioc_id("ipv4", v) for v in EXPECTED_IPV4] + [BAD_DATE_ID])
+               + [ioc_id("ipv4", v) for v in EXPECTED_IPV4] + [BAD_DATE_ID, CONTEXT_ID])
         resp = requests.post(f"{ES_URL}/ti-observables/_mget", json={"ids": ids},
                              auth=ES_AUTH, timeout=10)
         resp.raise_for_status()
         cls.es = {d["_id"]: d["_source"] for d in resp.json()["docs"] if d.get("found")}
         cls.events = list(cls.mongo.ingest_events.find(
             {"provenance.batch_id": {"$in": cls.batches}}, {"_id": 0, "data_type": 1}))
+        # the envelope this run wrote, not one left by an earlier run
+        cls.context_envelope = cls.mongo.ingest_events.find_one(
+            {"event_id": CONTEXT_ID, "provenance.batch_id": {"$in": cls.batches}})
         cls.dead = {o.object_name.rsplit("/", 1)[-1][:-len(".json")]
                     for o in cls.gw.client.list_objects("raw-data", prefix="dead-letter/nifi/",
                                                         recursive=True)
@@ -123,12 +138,14 @@ class Pipeline(unittest.TestCase):
 
     @classmethod
     def arrived(cls):
-        stored = [ioc_id(t, v) for t, v, _, _ in EXPECTED] + [ioc_id("ipv4", v) for v in EXPECTED_IPV4]
+        stored = ([ioc_id(t, v) for t, v, _, _ in EXPECTED]
+                  + [ioc_id("ipv4", v) for v in EXPECTED_IPV4] + [CONTEXT_ID])
         refused = [ioc_id("url", u) for u in REFUSED_BY_GATE] + [BAD_DATE_ID]
         content = Counter(e["data_type"] for e in cls.events)
         return (all(i in cls.es and parse(cls.es[i]["ingested_at"]) >= cls.start for i in stored)
                 and all(i in cls.dead for i in refused)
-                and all(content[t] >= n for t, n in CONTENT.items()))
+                and all(content[t] >= n for t, n in CONTENT.items())
+                and cls.context_envelope is not None)
 
     @classmethod
     def wait_for_nifi(cls):
@@ -155,6 +172,7 @@ class Pipeline(unittest.TestCase):
                 self.assertGreaterEqual(parse(doc["ingested_at"]), self.start,
                                         "not (re)ingested by this run")
                 self.assertEqual(doc["source"], source)
+                self.assertEqual(doc["collector"], source.split(":")[0])
                 if first_seen:
                     self.assertEqual(doc["first_seen"], first_seen)
                 else:
@@ -182,6 +200,23 @@ class Pipeline(unittest.TestCase):
     def test_document_elasticsearch_rejects_is_dead_lettered(self):
         self.assertIn(BAD_DATE_ID, self.dead)
         self.assertNotIn(BAD_DATE_ID, self.es)
+
+    def test_threat_context_reaches_elasticsearch(self):
+        doc = self.es.get(CONTEXT_ID)
+        self.assertIsNotNone(doc)
+        # confidence arrives as a number, the rest as they were collected
+        self.assertEqual({f: doc.get(f) for f in CONTEXT_FIELDS},
+                         {f: CONTEXT[f] for f in CONTEXT_FIELDS})
+
+    def test_iocs_without_context_leave_it_empty(self):
+        doc = self.es.get(ioc_id("url", "http://verify-rss-c2.example/gate.php"))
+        # null, not "": an empty string would show up as a blank bucket on the dashboard
+        self.assertEqual({f: doc.get(f) for f in CONTEXT_FIELDS}, dict.fromkeys(CONTEXT_FIELDS))
+
+    def test_ingested_at_is_the_gateway_time(self):
+        # not NiFi's clock, so the full re-read after a flow redeploy leaves it alone
+        self.assertEqual(self.es[CONTEXT_ID]["ingested_at"],
+                         self.context_envelope["ingestion_timestamp"])
 
 
 if __name__ == "__main__":

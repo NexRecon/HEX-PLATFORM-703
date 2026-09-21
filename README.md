@@ -152,6 +152,19 @@ pipeline. See [tests/README.md](tests/README.md).
 | MISP | https://127.0.0.1:8443 |
 | Wazuh | https://127.0.0.1:8444 |
 
+Kibana has two dashboards, built by `.\scripts\build_dashboard.ps1`:
+
+- **TI Lab · Live Pipeline** (`ti-observables`): what the collectors deliver
+  through NiFi. It covers type, severity, collector, source, threat actor,
+  malware, MITRE technique, a first-seen timeline and the top values.
+  http://127.0.0.1:5601/app/dashboards#/view/ti-live-dashboard
+- **TI Lab · Threat Indicators** (`ti-indicators`): the fixed reference set
+  written by `.\scripts\seed_data.ps1`.
+
+Severity, actor, malware and MITRE come from the record itself. Only the mock
+collector's records carry them, so IOCs from the real sources appear in the type,
+source and collector panels only.
+
 ## 10. Threat Intelligence Workflow
 
 Threat Actor → Campaign → Malware → Infrastructure → Indicator → Attack Pattern (ATT&CK).

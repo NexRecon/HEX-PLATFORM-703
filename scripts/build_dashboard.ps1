@@ -1,5 +1,7 @@
-# build_dashboard.ps1 - (re)build and import the Kibana TI dashboard
+# build_dashboard.ps1 - (re)build and import the Kibana TI dashboards
 # Usage:  .\scripts\build_dashboard.ps1
+#   TI Lab - Live Pipeline      ti-observables, what the collectors deliver through NiFi
+#   TI Lab - Threat Indicators  ti-indicators, the seeder's reference set (only if seeded)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
@@ -12,10 +14,16 @@ $headers = @{ Authorization = "Basic $b64"; "kbn-xsrf" = "true" }
 
 $dv = Invoke-RestMethod -Uri "http://127.0.0.1:5601/api/data_views" -Headers $headers
 $id = ($dv.data_view | Where-Object { $_.title -eq "ti-indicators" } | Select-Object -First 1).id
-if (-not $id) { Write-Host "ti-indicators data view not found - run the seeder first" -ForegroundColor Red; exit 1 }
-Write-Host "data view id: $id" -ForegroundColor Cyan
+if ($id) {
+  Write-Host "ti-indicators data view: $id" -ForegroundColor Cyan
+} else {
+  Write-Host "ti-indicators data view not found - building the live dashboard only (run .\scripts\seed_data.ps1 for the reference set)" -ForegroundColor Yellow
+  $id = "-"
+}
 
 python kibana/dashboards/build_dashboard.py $id
+if ($LASTEXITCODE -ne 0) { Write-Host "build failed" -ForegroundColor Red; exit 1 }
 Write-Host "Importing..." -ForegroundColor Cyan
 curl.exe -s -u "elastic:$pw" -H "kbn-xsrf: true" -F "file=@kibana/dashboards/ti-lab-dashboard.ndjson" "http://127.0.0.1:5601/api/saved_objects/_import?overwrite=true"
-Write-Host "`n`nOpen: http://127.0.0.1:5601/app/dashboards#/view/ti-lab-dashboard" -ForegroundColor Green
+Write-Host "`n`nOpen: http://127.0.0.1:5601/app/dashboards#/view/ti-live-dashboard" -ForegroundColor Green
+if ($id -ne "-") { Write-Host "      http://127.0.0.1:5601/app/dashboards#/view/ti-lab-dashboard" -ForegroundColor Green }

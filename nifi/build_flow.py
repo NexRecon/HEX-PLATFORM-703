@@ -30,6 +30,46 @@ S3_REGION = "us-east-1"          # MinIO ignores it, the AWS client still demand
 ES_INDEX = "ti-observables"
 MONGO_COLLECTION = "ingest_events"
 
+# threat context carried by the records that have it (the mock collector's);
+# confidence is the one numeric field and is handled on its own
+CONTEXT_STRINGS = ("severity", "threat_actor", "malware", "campaign", "mitre_technique")
+
+
+def _string_or_null(attr):
+    """EL giving the attribute as a JSON string, or null when it is empty."""
+    return ("${%s:isEmpty():ifElse('null', ${%s:escapeJson():prepend('\"'):append('\"')})}"
+            % (attr, attr))
+
+
+def observable_document():
+    """ReplaceText template for one ti-observables document.
+
+    Matches the strict mapping in elasticsearch/templates/ti-observables.json
+    field for field. The context fields are optional, so a missing one is
+    written as null: an empty string would add a blank bucket to every
+    dashboard panel, and for confidence ES would reject the document.
+    """
+    doc = {
+        "observable_id": "${event_id}", "type": "${ioc_type}",
+        "value": "${value_normalized:escapeJson()}",
+        "first_seen": "${first_seen}", "last_seen": "${first_seen}",
+        "source": "${source:escapeJson()}", "collector": "${collector:escapeJson()}",
+        "sightings": 1,
+        # the gateway's ingestion time from the envelope rather than NiFi's clock,
+        # so the full re-read after a flow redeploy does not rewrite it
+        "ingested_at": "${ingestion_timestamp:isEmpty():ifElse(${nifi_ingested_at},"
+                       "${ingestion_timestamp})}",
+        "tags": "@@tags@@", "lab": True,
+        "confidence": "@@confidence@@",
+        **{f: f"@@{f}@@" for f in CONTEXT_STRINGS},
+    }
+    text = json.dumps(doc).replace('"@@tags@@"', "${tags_json}")
+    text = text.replace('"@@confidence@@"',
+                        "${confidence:matches('[0-9]{1,3}'):ifElse(${confidence},'null')}")
+    for f in CONTEXT_STRINGS:
+        text = text.replace(f'"@@{f}@@"', _string_or_null(f))
+    return text
+
 
 def load_env():
     env = {}
@@ -109,11 +149,15 @@ def processors(creds_id, es_id):
           "collector": "$.collector",
           "source": "$.source",
           "collection_timestamp": "$.collection_timestamp",
+          "ingestion_timestamp": "$.ingestion_timestamp",
           "ioc_type": "$.raw_data.ioc_type",
           "ioc_value": "$.raw_data.value",
           "first_seen": "$.raw_data.first_seen",
           "raw_object": "$.provenance.raw_object",
-          "batch_id": "$.provenance.batch_id"},
+          "batch_id": "$.provenance.batch_id",
+          # threat context; only some records carry it (see observable_document)
+          "confidence": "$.raw_data.confidence",
+          **{f: f"$.raw_data.{f}" for f in CONTEXT_STRINGS}},
          {}, []),
 
         # tags is an array, which a scalar return type cannot carry, so it gets
@@ -173,14 +217,7 @@ def processors(creds_id, es_id):
          "8 - Build observable document", (-300, 1400),
          {"Replacement Strategy": "Always Replace",
           "Evaluation Mode": "Entire text",
-          # matches the strict ti-observables mapping field for field
-          "Replacement Value": json.dumps({
-              "observable_id": "${event_id}", "type": "${ioc_type}",
-              "value": "${value_normalized}", "first_seen": "${first_seen}",
-              "last_seen": "${first_seen}", "source": "${source}",
-              "sightings": 1, "ingested_at": "${nifi_ingested_at}",
-              "tags": "@@TAGS@@", "lab": True,
-          }).replace('"@@TAGS@@"', "${tags_json}")},
+          "Replacement Value": observable_document()},
          {}, []),
 
         ("to_es", "org.apache.nifi.processors.elasticsearch.PutElasticsearchJson",
@@ -266,11 +303,28 @@ def stop_pg(pg_id):
         time.sleep(1)
 
 
+def wait_for_state(service_ids, state, timeout=90):
+    """Enabling and disabling are asynchronous; wait until every service is there.
+
+    Without this the processors were validated while the Elasticsearch client
+    was still ENABLING, which reports them invalid and leaves the flow stopped.
+    """
+    deadline = time.monotonic() + timeout
+    for sid in service_ids:
+        while get(f"/controller-services/{sid}")["component"]["state"] != state:
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"controller service {sid} did not reach {state}")
+            time.sleep(1)
+
+
 def disable_services(pg_id):
+    disabled = []
     for cs in get(f"/flow/process-groups/{pg_id}/controller-services")["controllerServices"]:
         if cs["component"]["state"] == "ENABLED":
             put(f"/controller-services/{cs['id']}/run-status",
                 {"revision": cs["revision"], "state": "DISABLED"})
+            disabled.append(cs["id"])
+    wait_for_state(disabled, "DISABLED")
 
 
 def remove_pg(root_id):
@@ -313,6 +367,7 @@ def build():
     for svc in (creds, es):
         put(f"/controller-services/{svc['id']}/run-status",
             {"revision": svc["revision"], "state": "ENABLED"})
+    wait_for_state([creds["id"], es["id"]], "ENABLED")
     print("controller services enabled")
 
     ids = {}

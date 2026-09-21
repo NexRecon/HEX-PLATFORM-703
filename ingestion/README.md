@@ -115,7 +115,7 @@ not the canvas, is the source of truth.
 5 RouteOnAttribute   IOC -> 6 · page / post / message types -> 10 · other -> parked/
 6 UpdateAttribute    value_normalized, first_seen default, ingest timestamp, tags default
 7 RouteOnAttribute   lab-safety gate      -> dead-letter/ when it fails
-8 ReplaceText        build the ti-observables document
+8 ReplaceText        build the ti-observables document (+ threat context when the record has it)
 9 PutElasticsearchJson  ti-observables, _id = event_id; a rejected document -> dead-letter/
 10 PutMongo             ingest_events, upsert on event_id   (IOCs from 7, content from 5)
 ```
@@ -135,17 +135,25 @@ sends the document to `dead-letter/` and logs the reason as a NiFi bulletin.
 Until 2026-09-21 a rejected document went to `success` and vanished, while
 MongoDB kept the envelope, so the two stores could disagree without a trace.
 
+Step 8 copies the record's threat context into the document: `severity`,
+`confidence`, `threat_actor`, `malware`, `campaign` and `mitre_technique`.
+Only some sources have it (the mock collector's records do; indicators found in
+a page do not), so a missing field is written as `null`, not an empty string.
+An empty string would add a blank bucket to every dashboard panel, and ES would
+reject it for the numeric `confidence`. `ingested_at` is the gateway's
+`ingestion_timestamp` from the envelope, not the time NiFi processed it.
+
 Rebuilding the group gives ListS3 an empty state, so every deploy re-reads all
 of `raw/`. That is safe - `event_id` turns it into upserts - but it takes longer
-as the bucket grows (1,021 batches took about two minutes), and every re-read
-document gets a new `ingested_at`.
+as the bucket grows (1,112 batches took under a minute on 2026-09-21). Because
+`ingested_at` comes from the envelope, a re-read no longer rewrites it.
 
 ## Storage mapping
 
 | Store | What it gets | Why |
 |---|---|---|
 | MinIO | the raw batch, dead letters, parked events | the original artifact, never rewritten |
-| Elasticsearch | `ti-observables` normalized IOC, `_id` = `event_id` | search and detection |
+| Elasticsearch | `ti-observables` normalized IOC and its threat context, `_id` = `event_id` | search, detection and the live Kibana dashboard |
 | MongoDB | `ingest_events` (full envelope + provenance, and the collected pages, posts and messages themselves), `ingest_batches` | provenance and ingestion state |
 
 The raw payload is stored once, in MinIO. Elasticsearch gets only the small
@@ -177,6 +185,7 @@ be traced back to `provenance.raw_object`.
 | malformed records (bad `ioc_type`, missing `value`) | dead-lettered at the gateway, replayable |
 | IOC with an RFC 822 `first_seen` | dead-lettered from step 9 with a bulletin; before the fix ES dropped it silently while MongoDB stored it |
 | full re-read after a redeploy: 1,021 batches, 11,554 events | 8,982 documents before and after, nothing duplicated |
+| re-read with the threat-context fields added: 1,112 batches | 9,533 documents before and after; every generated mock record now carries its threat actor (only two hand-written test records have none), and `ingested_at` stayed spread over the two days it arrived in |
 
 The five real collectors were verified through this path on fixtures; see
 [collectors/README.md](../collectors/README.md#verified).

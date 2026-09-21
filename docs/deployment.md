@@ -46,11 +46,18 @@ and MISP took port 8443 before NiFi could bind it.
 
 1. `.\scripts\install.ps1` creates `.env` with generated secrets.
 2. `.\scripts\start.ps1 core`, then wait until `.\scripts\healthcheck.ps1` shows healthy.
-3. `.\scripts\seed_data.ps1` loads the synthetic IOCs into Elasticsearch, MongoDB and MinIO.
-4. `.\scripts\build_dashboard.ps1` imports the Kibana dashboard.
-5. `.\scripts\start.ps1 ti`, then `.\scripts\opencti_seed.ps1` for the OpenCTI example graph.
-6. `.\scripts\start.ps1 misp`, then `.\scripts\misp_seed.ps1` for the MISP example event.
-7. `.\scripts\start.ps1 wazuh` generates the TLS certificates on first run and starts Wazuh.
+3. `.\scripts\seed_data.ps1` creates the index templates and indices, and loads the synthetic
+   reference IOCs into Elasticsearch, MongoDB and MinIO.
+4. `.\scripts\nifi_deploy.ps1` deploys the NiFi flow that takes the collectors' batches into
+   `ti-observables` and MongoDB. It needs the templates from step 3, because the index is strict.
+5. `.\scripts\build_dashboard.ps1` imports the Kibana dashboards (live pipeline and reference set).
+6. `.\scripts\start.ps1 ti`, then `.\scripts\opencti_seed.ps1` for the OpenCTI example graph.
+7. `.\scripts\start.ps1 misp`, then `.\scripts\misp_seed.ps1` for the MISP example event.
+8. `.\scripts\start.ps1 wazuh` generates the TLS certificates on first run and starts Wazuh.
+
+On an existing lab, a change to a template in `elasticsearch/templates/` does not reach an
+index that already exists. Add new fields to the live index with `PUT <index>/_mapping` as
+well, before deploying a flow that writes them.
 
 ## Ports (host side, bound to 127.0.0.1 only)
 
