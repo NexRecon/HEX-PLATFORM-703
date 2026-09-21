@@ -168,6 +168,11 @@ Severity, actor, malware and MITRE come from the record itself. Only the mock
 collector's records carry them, so IOCs from the real sources appear in the type,
 source and collector panels only.
 
+The Wazuh dashboard watches the lab itself: containers that start unexpectedly,
+fail or run out of memory, the Tor proxy starting, and changes to `.env`,
+compose files and scripts. Filter on `rule.groups: osint_lab`. See
+[wazuh/README.md](wazuh/README.md).
+
 ## 10. Threat Intelligence Workflow
 
 Threat Actor → Campaign → Malware → Infrastructure → Indicator → Attack Pattern (ATT&CK).

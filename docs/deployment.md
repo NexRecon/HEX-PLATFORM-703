@@ -24,12 +24,13 @@ On 16 GB, run **core plus one heavy stack** at a time.
 | core | Elasticsearch, Kibana, MongoDB, MinIO, Redis, NiFi, collectors, alerter (~30 MB) | ~3.9 GB | `.\scripts\start.ps1 core` | `.\scripts\stop.ps1 core` |
 | ti | OpenCTI, worker, RabbitMQ (reuses core Elasticsearch, Redis, MinIO) | ~0.7 GB, more during first boot | `.\scripts\start.ps1 ti` | `.\scripts\stop.ps1 ti` |
 | misp | MISP core, MariaDB, Valkey, misp-publisher (pipeline IOCs -> MISP, ~35 MB) | ~0.7 GB, more during first boot | `.\scripts\start.ps1 misp` | `.\scripts\stop.ps1 misp` |
-| wazuh | Wazuh indexer, manager, dashboard (`wazuh/single-node`, compose project `wazuh-lab`) | ~2.0 GB | `.\scripts\start.ps1 wazuh` | `.\scripts\stop.ps1 wazuh` |
+| wazuh | Wazuh indexer, manager, dashboard, the lab agent and its Docker-events proxy (`wazuh/single-node`, compose project `wazuh-lab`) | ~2.0 GB | `.\scripts\start.ps1 wazuh` | `.\scripts\stop.ps1 wazuh` |
 
 - `stop.ps1 ti` and `stop.ps1 misp` stop only that stack; core keeps running.
 - `stop.ps1 all` stops every lab container, Wazuh included. Nothing is deleted.
 - `stop.ps1 <stack> -DryRun` shows what would be stopped.
-- Starting Wazuh stops OpenCTI and MISP first to free memory.
+- Starting Wazuh stops OpenCTI and MISP first to free memory, the MISP connector and publisher included.
+  Measured on 2026-09-21 with core plus Wazuh: 6.9 of 9.7 GB used, 2.7 GB free.
 
 Measured on 2026-09-14 with every stack up at once: about 7.3 GB of container memory,
 7.5 of 9.7 GB used inside WSL and about 1 GB in swap. It runs, but that is the ceiling.
@@ -90,6 +91,9 @@ docker compose -f wazuh/single-node/docker-compose.yml config --quiet
 ## Lab-specific Wazuh settings
 
 - Vulnerability detection is **disabled** in `wazuh/single-node/config/wazuh_cluster/wazuh_manager.conf`.
-  No agents are enrolled, and the feed download fails inside the container, which had left
-  about 38 GB of partial data in the `wazuh-lab_wazuh_queue` volume.
+  The feed download fails inside the container, which had left about 38 GB of partial data in
+  the `wazuh-lab_wazuh_queue` volume.
+- One agent is enrolled: `osint-lab-host` (001), which watches Docker events and the lab's
+  configuration files. It reaches the manager on the internal network, so ports 1514/1515
+  stay unpublished. See [wazuh/README.md](../wazuh/README.md).
 - The dashboard login is the Wazuh demo password. Change it before any shared use.

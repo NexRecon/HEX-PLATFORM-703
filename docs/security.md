@@ -38,6 +38,17 @@ rather than by absence (see [collectors/README.md](../collectors/README.md)):
 `mock` is the exception and stays enabled: it is synthetic and performs no
 network egress at all.
 
+### Watching the lab itself (Wazuh)
+
+| Guard | Effect |
+|---|---|
+| Tor start alert | starting the `tor` proxy raises a level-10 alert, whoever does it |
+| Docker socket behind a proxy | only `docker-events` mounts the socket, and it answers `/_ping`, `/version` and `/events` alone; the agent cannot list, inspect, exec or create |
+| filtered event stream | Docker's `exec_*` events carry health-check command lines, passwords included; the proxy drops them before anything leaves |
+| config integrity | `.env`, compose files, scripts and index templates are hashed every 5 minutes; a change raises an alert, and file contents are never sent |
+
+Details: [wazuh/README.md](../wazuh/README.md).
+
 ## Secrets handling
 
 | Where | What |

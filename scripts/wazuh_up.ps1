@@ -6,7 +6,8 @@ $wz = Join-Path $root "wazuh\single-node"
 
 Write-Host "Stopping OpenCTI + MISP (if running) to free RAM ..." -ForegroundColor Cyan
 # Stop only what is running. No 2> redirection: under PS 5.1 with Stop it throws.
-$heavy = @(docker ps --format "{{.Names}}" | Where-Object { $_ -match '^osint-lab-(opencti|opencti-worker|rabbitmq|misp-core|misp-db|misp-redis)-1$' })
+# The connector and the MISP publisher go too: without MISP and OpenCTI they only fail.
+$heavy = @(docker ps --format "{{.Names}}" | Where-Object { $_ -match '^osint-lab-(opencti|opencti-worker|opencti-connector-misp|rabbitmq|misp-core|misp-db|misp-redis|misp-publisher)-1$' })
 if ($heavy.Count -gt 0) { $null = docker stop $heavy }
 
 Set-Location $wz

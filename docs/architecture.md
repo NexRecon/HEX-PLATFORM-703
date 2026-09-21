@@ -6,7 +6,7 @@
 2. **Processing** — Apache NiFi: parse → normalize → validate → IOC extract → deduplicate → enrich → route.
 3. **Storage** — Elasticsearch (search/analytics), MongoDB (documents/state), MinIO (blobs/raw).
 4. **Threat Intelligence** — OpenCTI (graph, relationships, ATT&CK), MISP (IOC sharing).
-5. **Monitoring / Visualization** — Kibana (TI dashboards), the alerter (rules → `ti-alerts`), Wazuh (Lab security monitoring).
+5. **Monitoring / Visualization** — Kibana (TI dashboards), the alerter (rules → `ti-alerts`), Wazuh (the lab itself: container starts, failures, out-of-memory kills and configuration changes; see [wazuh/README.md](../wazuh/README.md)).
 6. **Deployment** — Docker Compose, WSL2 backend, loopback-only, TLS-ready.
 
 ## Storage responsibility (no duplication)

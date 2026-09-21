@@ -213,6 +213,9 @@ services:
       context: .
       dockerfile: collectors/Dockerfile
     image: osint-collectors:latest
+    # an init as PID 1 passes `docker stop`'s SIGTERM on; Python as PID 1
+    # ignores it and is killed after 10 s (exit 137, which reads as out of memory)
+    init: true
     volumes:
       - ./data/synthetic:/data/synthetic:ro
       - collector_spool:/var/spool/ingest   # survives restarts if MinIO is down
@@ -279,6 +282,7 @@ services:
       context: .
       dockerfile: alerting/Dockerfile
     image: osint-alerter:latest
+    init: true                  # clean stop on SIGTERM; see collectors
     environment:
       - ES_URL=http://elasticsearch:9200
       - ELASTIC_PASSWORD=${ELASTIC_PASSWORD}
