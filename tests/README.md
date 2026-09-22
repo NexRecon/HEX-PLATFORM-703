@@ -24,6 +24,45 @@ for each source URL, and `check_url` still runs on every one. All values are
 RFC 2606 / RFC 5737 lab values. The `.onion` addresses exist so the NiFi
 lab-safety gate has something to refuse.
 
+## Wazuh rules
+
+[wazuh/](wazuh/) checks the lab's Wazuh rules against Docker events with
+`wazuh-logtest`. It covers every Docker scenario verified by hand on 2026-09-21
+([wazuh/README.md](../wazuh/README.md)), the volume events the docker-events
+proxy passes on, and the older event format that still carries `status`.
+
+```powershell
+python tests\wazuh\run_logtest.py                                          # this checkout's rules, on a throwaway manager
+python tests\wazuh\run_logtest.py --container wazuh-lab-wazuh.manager-1   # what the running manager has loaded
+```
+
+The throwaway manager takes about half a minute and up to 1 GB. The running
+manager copies `local_rules.xml` only when it starts, so the two can differ.
+A copy of the rules with two deliberate faults (a changed level, the Tor rule
+matching a different service name) fails 2 of the 16 cases.
+
+The file-integrity rules (100120-100122) are not covered. FIM events reach the
+manager through the agent's own channel, not as log lines wazuh-logtest reads.
+
+## CI
+
+`.\scripts\ci.ps1` runs every check CI runs, on this machine, and
+[.github/workflows/ci.yml](../.github/workflows/ci.yml) calls the same script,
+one job per stage:
+
+| stage | checks |
+|---|---|
+| `config` | every compose stack parses (with `.env.example` when there is no `.env`); every PowerShell script and Python file parses; actionlint accepts the workflow |
+| `unit` | the unit suite, as `test.ps1` runs it |
+| `rules` | the Wazuh rules, on a throwaway manager |
+| `images` | builds the five images the lab runs, as `:ci`, and scans them with Trivy. It fails on a CRITICAL or HIGH finding that has a fix, on a secret, and on a base OS past its end of life |
+
+The end-to-end suite is not part of CI: it needs a running lab, and stays with
+`test.ps1 -E2E`. Tools are pinned by digest. Trivy is one of them, and its
+releases 0.69.4 to 0.69.6 were malicious (March 2026); the pinned 0.74.0 was
+checked against Trivy's release signature. The workflow's jobs get a read-only
+token and no secrets.
+
 ## The end-to-end suite
 
 It needs `core` up and the flow deployed (`.\scripts\nifi_deploy.ps1`), and

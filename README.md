@@ -139,7 +139,9 @@ Deploy or rebuild the NiFi flow with:
 ```
 
 Run the tests with `.\scripts\test.ps1`; `-E2E` adds a run through the live
-pipeline. See [tests/README.md](tests/README.md).
+pipeline. `.\scripts\ci.ps1` runs every check CI runs: compose and script
+syntax, the unit tests, the Wazuh rules, and a build and Trivy scan of the
+lab's images. See [tests/README.md](tests/README.md).
 
 ## 9. Dashboards
 

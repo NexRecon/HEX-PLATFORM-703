@@ -113,6 +113,10 @@ container.
 | file added to / removed from `compose/` | 100121 |
 | two scans of unchanged files | nothing |
 
+The Docker scenarios are also automated, in [tests/wazuh](../tests/wazuh/).
+There, `wazuh-logtest` checks the winning rule and its level for each event, as
+part of `.\scripts\ci.ps1`.
+
 ## Limits
 
 - **Memory:** Wazuh needs about 2 GB of the VM's 9.7, and it cannot run
