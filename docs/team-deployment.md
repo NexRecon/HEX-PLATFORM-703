@@ -394,11 +394,19 @@ On every pull request:
    (2026-09-11) is what happens to a tag you do not control.
 3. **Scan** the images with Trivy and record what is inside them (SBOM). Fail on
    critical or high findings that have a fix.
-4. **Wazuh rules:** keep sample Docker and FIM events in the repository, captured
-   from the scenarios checked on 2026-09-21, and run them through `wazuh-logtest`. A
-   rule that stops matching fails the build.
+4. **Wazuh rules:** keep sample Docker events in the repository, captured from the
+   scenarios checked on 2026-09-21, and run them through `wazuh-logtest`. A rule
+   that stops matching fails the build. The FIM rules cannot be tested this way,
+   because wazuh-logtest reads log lines and FIM events do not arrive as log lines.
 5. **Staging:** bring up the lab itself (synthetic data, lab gate on) and run
    `tests/e2e`.
+
+*Status 2026-09-22:* checks 1–4 exist as `scripts/ci.ps1`, and
+`.github/workflows/ci.yml` runs that script. Details are in
+[tests/README.md](../tests/README.md#ci). They run on this machine today, and on
+every pull request once the repository has a remote. Images are tagged `:ci`
+rather than with the commit until there is a registry to push them to. Check 5
+waits for the runner inside the VPN.
 
 **On merge,** images go to a private registry and staging is redeployed.
 
@@ -423,6 +431,47 @@ lab, and run the end-to-end suite after each.
 | MongoDB | 7.0 | supported until 2027-08-31 | keep; 8.0 later |
 | Redis | 7.4 | supported until 2029-12-01 | keep |
 
+### Known vulnerabilities in the images the lab runs
+
+Measured on 2026-09-22 with Trivy 0.74.0, counting only CRITICAL and HIGH
+findings that already have a fix.
+
+| Image | Critical | High | Base OS |
+|---|---|---|---|
+| `opencti/platform:6.2.18` | 22 | 283 | Alpine 3.20, **end of life** |
+| `opencti/worker:6.2.18` | 4 | 38 | Alpine 3.20, **end of life** |
+| `opencti/connector-misp:6.2.18` | 4 | 38 | Alpine 3.20, **end of life** |
+| `wazuh/wazuh-indexer:4.9.0` | 13 | 304 | Amazon Linux 2023 (September 2024 build) |
+| `wazuh/wazuh-dashboard:4.9.0` | 12 | 331 | Amazon Linux 2023 (September 2024 build) |
+| `wazuh/wazuh-manager:4.9.0` | 8 | 372 | Amazon Linux 2023 (September 2024 build) |
+| `apache/nifi:1.28.0` | 15 | 93 | Debian 11, **end of life** |
+| `elasticsearch:8.15.0` | 9 | 77 | Ubuntu 20.04, **end of life** |
+| `kibana:8.15.0` | 6 | 113 | Ubuntu 20.04, **end of life** |
+| `misp-core:v2.5.45` | 12 | 37 | Debian 13 |
+| MinIO server, 2024-08-17 release | 7 | 122 | UBI 9 |
+| MinIO `mc`, 2025-08-13 release | 2 | 45 | UBI 9 |
+| `valkey:7.2` (MISP's cache) | 3 | 10 | Debian 13 |
+| `curlimages/curl:8.10.1` (`es-setup`) | 2 | 20 | Alpine 3.20, **end of life** |
+| `mongo:7.0` | 1 | 96 | Ubuntu 22.04 |
+| `mariadb:10.11` (MISP's database) | 1 | 21 | Ubuntu 22.04 |
+| `rabbitmq:3.13-management` | 0 | 3 | Ubuntu 24.04 (the tag is rebuilt; RabbitMQ 3.13 itself gets no fixes) |
+| `redis:7.4-alpine` | 0 | 2 | Alpine 3.21 |
+| `haproxy:3.0.27-alpine` (`docker-events`) | 0 | 0 | Alpine 3.24 |
+| the lab's own five images, as CI builds them | 0 | 0 | Debian 13 / 12, Alpine 3.24 |
+
+A finding is not proof that it can be exploited. Many sit in bundled libraries
+the service may never call, and the lab is loopback-only with synthetic data.
+These counts are the reason upgrades come before the team deployment, and they
+give the order:
+
+1. OpenCTI.
+2. The Wazuh stack.
+3. NiFi.
+4. Elasticsearch and Kibana.
+
+MISP, Valkey, MariaDB and `curl` need only a current tag of the same release
+line. The lab's own images show what pinning plus a scan in CI keeps clean.
+
 ## 12. Order of work
 
 Each step ends with a check that shows it worked.
@@ -430,7 +479,7 @@ Each step ends with a check that shows it worked.
 | # | Step | Done when |
 |---|---|---|
 | 0 | MinIO images from quay.io | done on 2026-09-21: digests identical; unit and end-to-end suites pass |
-| 1 | Remote repository and CI: unit tests, image builds, scans | a pull request shows green checks |
+| 1 | Remote repository and CI: unit tests, image builds, scans | a pull request shows green checks. *CI done on 2026-09-22 (`scripts/ci.ps1`, passing locally); the remote waits for D6* |
 | 2 | Upgrades ([§11](#11-upgrades-first)), in the lab | the end-to-end suite, the dashboards and the Wazuh scenarios pass after each one |
 | 3 | Service accounts ([§5](#5-roles-and-service-accounts)), secrets as files ([§6](#6-secrets)), rotation; still in the lab | every service works with its own account; nothing uses the admin accounts |
 | 4 | Gateway without MongoDB, one key per collector ([§7.1–7.2](#71-the-gateway-without-mongodb)) | a collector delivers a batch with only its key, and is refused when it tries to list, read or delete |
