@@ -2,7 +2,8 @@
 # wazuh/docker-events/) and integrity monitoring of the lab's configuration.
 # Built here because Wazuh publishes no agent image for 4.9.0.
 # Build context is the repository root (see wazuh/single-node/docker-compose.yml).
-FROM debian:12-slim
+# Pinned by digest, so a rebuild is the same image; scripts/ci.ps1 -Stage images says when to move it.
+FROM debian:12-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251
 ARG WAZUH_VERSION=4.9.0-1
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl gnupg procps \
