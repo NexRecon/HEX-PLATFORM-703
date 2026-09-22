@@ -2,8 +2,8 @@
 # MISP -> OpenCTI sync profile.
 #
 # Adds the official OpenCTI MISP connector, which polls MISP every
-# MISP_INTERVAL minutes and pushes each event into OpenCTI as STIX
-# (Report + Indicators + Observables, tags become labels).
+# CONNECTOR_DURATION_PERIOD (5 minutes) and pushes each event into OpenCTI as
+# STIX (Report + Indicators + Observables, tags become labels).
 #
 # This is the ONE case where MISP and OpenCTI must run together, so it
 # needs core + ti + misp at the same time. Stop Wazuh first on 16 GB:
@@ -26,8 +26,10 @@ services:
       - CONNECTOR_TYPE=EXTERNAL_IMPORT
       - CONNECTOR_NAME=MISP
       - CONNECTOR_SCOPE=misp
-      - CONNECTOR_CONFIDENCE_LEVEL=60
-      - CONNECTOR_UPDATE_EXISTING_DATA=true
+      # 7.x: replaces MISP_INTERVAL (minutes), which it still reads but deprecates.
+      # CONNECTOR_CONFIDENCE_LEVEL and CONNECTOR_UPDATE_EXISTING_DATA are gone:
+      # confidence now follows the connector's user in OpenCTI
+      - CONNECTOR_DURATION_PERIOD=PT5M
       - CONNECTOR_LOG_LEVEL=error
       # --- MISP endpoint (internal name; self-signed cert -> no verify) ---
       - MISP_URL=https://misp-core
@@ -52,12 +54,14 @@ services:
       - MISP_CREATE_OBSERVABLES=true
       - MISP_CREATE_OBJECT_OBSERVABLES=true
       - MISP_CREATE_TAGS_AS_LABELS=true
+      # tags -> "indicates" links to the seeded threats. Keep this spelling: the
+      # 7.x connector's settings read it as the alias of guess_threats_from_tags
       - MISP_GUESS_THREAT_FROM_TAGS=true
       - MISP_AUTHOR_FROM_TAGS=false
-      - MISP_INTERVAL=5
     mem_limit: 512m
     depends_on:
-      opencti: { condition: service_healthy }
+      opencti:   { condition: service_healthy }
+      misp-core: { condition: service_healthy }   # it exits if MISP does not answer at start
     # frontend reaches misp-core, backend reaches rabbitmq
     networks: [backend, frontend]
     restart: "no"    # heavy profile: no auto-start after host reboot

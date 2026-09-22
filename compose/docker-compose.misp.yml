@@ -76,6 +76,16 @@ services:
     mem_limit: 3g
     ports:
       - "${BIND_ADDR}:${MISP_PORT}:443"
+    # MISP needs a minute or two after the container starts; without a health
+    # check, anything that waits for it only waits for the container (on
+    # 2026-09-22 the connector started 2 s before MISP and exited).
+    # /users/heartbeat answers 200 once MISP serves requests, without a login.
+    healthcheck:
+      test: ["CMD", "curl", "-fks", "-o", "/dev/null", "https://localhost/users/heartbeat"]
+      interval: 20s
+      timeout: 10s
+      retries: 15
+      start_period: 120s
     depends_on:
       misp-db:    { condition: service_healthy }
       misp-redis: { condition: service_healthy }
@@ -109,6 +119,6 @@ services:
       - MISP_PUBLISH_BACKFILL_HOURS=${MISP_PUBLISH_BACKFILL_HOURS:-1}
     mem_limit: 128m
     depends_on:
-      misp-core: { condition: service_started }
+      misp-core: { condition: service_healthy }
     networks: [misp, backend]          # MISP and MongoDB only; no route out
     restart: "no"    # heavy profile: no auto-start after host reboot

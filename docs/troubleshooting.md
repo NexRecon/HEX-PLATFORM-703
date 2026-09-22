@@ -28,6 +28,25 @@
   checkout. An older `docker-compose.yml` only keeps working while the images
   are still cached locally, and `docker image prune -a` removes them.
 
+## OpenCTI 7 upgrade stops at "Missing Filigran Light default theme"
+- Seen on 2026-09-22, upgrading 6.2.18 data to 7.260921.0: OpenCTI exited
+  (code 1) during its migrations. Its migration runner had run some migrations
+  side by side: log lines like "Cleaning deprecated rels > started" appear
+  twice. The theme migration that checks for "Filigran Light" ran while the
+  one creating that theme was still running.
+- Start OpenCTI once more. It resumes after the last migration it recorded,
+  and the remaining ones then run one at a time and complete. It leaves two
+  extra themes named "Filigran Dark - custom" and "Filigran Light - custom";
+  they can be deleted under Settings > Customization. No data is affected.
+  The indicator, relationship, report and observable counts were identical
+  before and after.
+
+## MISP connector exits at start with "Unable to connect to MISP"
+- MISP needs a minute or two after its container starts. Since 2026-09-22
+  `misp-core` has a health check (`/users/heartbeat`), and the connector and
+  the publisher wait for it. With an older checkout, start the connector again
+  once MISP answers: `docker start osint-lab-opencti-connector-misp-1`.
+
 ## Verify a single service health
 ```powershell
 docker inspect --format "{{.State.Health.Status}}" <container>

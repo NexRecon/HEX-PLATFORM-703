@@ -243,7 +243,8 @@ logging + CI/CD + secrets management + VPS/VPN/HA. Design only; not implemented.
 The design is in [docs/team-deployment.md](docs/team-deployment.md). It starts
 with the decisions only the owner can make (real data, hosting, VPN, identity
 provider, MinIO's replacement), then covers each part, the upgrades that come
-first (NiFi 1.x, Elasticsearch 8.15, RabbitMQ 3.13 and MinIO are out of support)
+first (NiFi 1.x, Elasticsearch 8.15 and MinIO are out of support; OpenCTI and
+RabbitMQ were upgraded on 2026-09-22, to 7.260921.0 and 4.3)
 and the order of work.
 
 ---

@@ -125,6 +125,14 @@ part of `.\scripts\ci.ps1`.
   left free.
 - **Gap at agent start:** for about a minute after the agent starts, the
   listener is not yet connected and Docker events are missed.
+- **Changes made while Wazuh is down are not alerted.** The first scan after a
+  restart takes the files as they are now, without an alert. Measured on
+  2026-09-22: `compose/docker-compose.misp.yml` changed at 11:18 with Wazuh
+  stopped; the manager recorded the new version at the 11:30 scan and raised
+  nothing. The same kind of change made with Wazuh running raised 100121
+  within five minutes. So stopping Wazuh, changing `.env` and starting it
+  again leaves no alert. Until the rules alert on the agent stopping and
+  coming back, treat any Wazuh downtime as unwatched time.
 - **Commands run inside containers are not watched.** Docker reports them the
   same way as health checks, password included, so the proxy drops all of them.
 - The dashboard still uses the Wazuh demo passwords (loopback only). Change

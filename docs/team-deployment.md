@@ -424,9 +424,9 @@ lab, and run the end-to-end suite after each.
 |---|---|---|---|
 | NiFi | 1.28.0 | 1.x support ended 2024-12-08; the last 1.x release is 1.28.1 | 2.x. The flow uses only standard processors, with no scripts, variables or templates, and `build_flow.py` rebuilds it. The work is checking each type and property there against NiFi 2, then running the end-to-end suite |
 | Elasticsearch, Kibana | 8.15.0 | 8.x is maintained until 2027-01-15, but only its last minor, 8.19, still gets fixes | 8.19 first (same major, the smallest step); 9.x as a separate project |
-| RabbitMQ | 3.13 | community support ended 2024-09-17 | the 4.x release that the chosen OpenCTI version supports |
+| RabbitMQ | 3.13 | community support ended 2024-09-17 | the 4.x release that the chosen OpenCTI version supports. *Done on 2026-09-22: 4.3, with OpenCTI's settings in `compose/rabbitmq.conf`* |
 | MinIO | release of 2024-08-17 | project archived 2026-04-25; images removed from Docker Hub 2026-09-11. The lab now pulls identical ones from quay.io | D5 |
-| OpenCTI and its connector | 6.2.18 | a 2024 release | the current release, with its matching connector |
+| OpenCTI and its connector | 6.2.18 | a 2024 release | the current release, with its matching connector. *Done on 2026-09-22: 7.260921.0. Every count matched before and after; see "The OpenCTI 7 upgrade" below* |
 | Wazuh | 4.9.0 | the current line is 4.14 | the current 4.x. The DockerListener patch refuses to apply to changed upstream code, so the upgrade shows whether it is still needed |
 | MongoDB | 7.0 | supported until 2027-08-31 | keep; 8.0 later |
 | Redis | 7.4 | supported until 2029-12-01 | keep |
@@ -472,6 +472,68 @@ give the order:
 MISP, Valkey, MariaDB and `curl` need only a current tag of the same release
 line. The lab's own images show what pinning plus a scan in CI keeps clean.
 
+### The OpenCTI 7 upgrade (2026-09-22)
+
+OpenCTI 6.2.18 went to 7.260921.0, the platform, worker and MISP connector
+together. RabbitMQ went from 3.13 to 4.3 alongside. Elasticsearch 8.15 stayed:
+OpenCTI 7 uses the 8.19 client, which talks to any 8.x server, and has no
+minimum-version check.
+
+**Before:**
+- a cold backup of the four volumes OpenCTI uses (Elasticsearch, MinIO, Redis,
+  RabbitMQ), checked with `restore.ps1 -Verify`;
+- baseline counts, read straight from Elasticsearch.
+
+**What changed:**
+- OpenCTI 7 requires `APP__ENCRYPTION_KEY` (base64, at least 32 bytes; it
+  encrypts stored credentials, so it must never change) and
+  `APP__HEALTH_ACCESS_KEY`.
+- `install.ps1` generates both, and now draws every secret from the operating
+  system's cryptographic generator.
+- RabbitMQ has a fixed node name, and reads OpenCTI's message-size and timeout
+  settings from `compose/rabbitmq.conf`.
+- The connector drops two settings 7.x no longer has, and uses
+  `CONNECTOR_DURATION_PERIOD`.
+
+**What happened:** OpenCTI exited once in its migrations ("Missing Filigran
+Light default theme"). Its migration runner had run two migrations side by side
+(see [troubleshooting](troubleshooting.md)). A second start finished the last
+five migrations one at a time.
+
+**Checks:**
+
+| | 6.2.18 | 7.260921.0, after migrating | after the next MISP import |
+|---|---|---|---|
+| indicators | 728 | 728 | 1319 |
+| `indicates` relationships | 341 | 341 | 609 |
+| reports | 15 | 15 | 21 |
+| observables | 728 | 728 | — |
+| all relationships | 1413 | 1413 | — |
+
+- The connector kept its identity and state, and imported the new MISP events
+  with no errors.
+- Threat guessing from tags still creates `indicates` links.
+- Unit (86) and end-to-end (20, MISP included) suites pass.
+- The seed tool connects with pycti 7.
+
+**Scan after** (fixable CRITICAL/HIGH):
+
+| Image | Before | After |
+|---|---|---|
+| platform | 22 / 283 | 1 / 10 |
+| worker | 4 / 38 | 0 / 0 |
+| connector-misp | 4 / 38 | 0 / 0 |
+| RabbitMQ | 0 / 3 | 0 / 0 |
+
+All three OpenCTI images moved off the end-of-life Alpine 3.20 (to 3.23/3.24).
+
+The same day, `misp-core` got a health check (`/users/heartbeat`). The
+connector and the publisher now wait for it: both had been starting before MISP
+answered.
+
+For D5: OpenCTI's own docker setup now ships `pgsty/silo`, the MinIO fork, as
+its object store.
+
 ## 12. Order of work
 
 Each step ends with a check that shows it worked.
@@ -496,7 +558,8 @@ Steps 1–4 need no servers, and change nothing for anyone but the lab.
 - **No high availability.** If ti-core fails, the platform is down for hours
   ([§9](#9-backups-restore-availability)). D2 decides whether that is acceptable.
 - **`pgsty/minio` is one person's fork,** kept for supply-chain continuity. It is fine
-  as a bridge, not as a destination.
+  as a bridge, not as a destination. OpenCTI's official docker setup adopted it
+  as `pgsty/silo` in 2026, which makes it a less lonely bet than it first looked.
 - **Kibana's double login** is the first thing people will notice (D7).
 - **Turning egress on is a risk in two ways at once.** The platform starts fetching
   third-party content, which is legal exposure, and that content is untrusted input.
