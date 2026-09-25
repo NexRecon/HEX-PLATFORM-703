@@ -349,6 +349,7 @@ New rules, next to the lab's 1001xx rules:
 | the egress proxy refuses many requests in a row | 10 |
 | repeated Keycloak login failures for one account | 10 |
 | a container starts from an image CI did not build or pin (the successor of rule 100101) | 10 |
+| a Wazuh agent stops / is lost without a clean stop / starts again. Files changed while it is down raise no alert, so the window has to show. *In the lab since 2026-09-22: 100131 / 100132 / 100130* | 7 / 10 / 7 |
 
 - **Nothing that holds a secret is shipped.** That is the lesson of the exec events
   ([§6](#6-secrets)).

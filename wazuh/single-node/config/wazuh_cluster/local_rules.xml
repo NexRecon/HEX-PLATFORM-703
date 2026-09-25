@@ -130,3 +130,35 @@
   </rule>
 
 </group>
+
+<!--
+  The watcher itself. Files changed while the agent is stopped raise no alert:
+  its first scan after a start takes them as they are (measured on 2026-09-22,
+  wazuh/README.md). What can be shown is the window itself: when the agent
+  stopped, and when it came back. When the whole stack stops, the stop is often
+  not recorded, because the manager goes down with the agent; the start always is.
+-->
+<group name="osint_lab,wazuh_monitoring,">
+
+  <!-- 501 is an agent's first start ever, 503 every later one -->
+  <rule id="100130" level="7">
+    <if_sid>501, 503</if_sid>
+    <description>Lab: the Wazuh agent started - monitoring resumed; files changed while it was stopped raised no alert</description>
+  </rule>
+
+  <rule id="100131" level="7">
+    <if_sid>506</if_sid>
+    <description>Lab: the Wazuh agent stopped - until it starts again, nothing on the lab is watched</description>
+  </rule>
+
+  <!-- no clean stop: killed, crashed or cut off. The manager notices after
+       agents_disconnection_time (10 minutes in this lab) -->
+  <rule id="100132" level="10">
+    <if_sid>504</if_sid>
+    <description>Lab: the Wazuh agent was lost without a clean stop (killed, crashed or cut off) - nothing on the lab is watched</description>
+    <mitre>
+      <id>T1562.001</id>
+    </mitre>
+  </rule>
+
+</group>

@@ -1,10 +1,13 @@
-"""Check the lab's Wazuh rules against Docker events, with wazuh-logtest.
+"""Check the lab's Wazuh rules against recorded events, with wazuh-logtest.
 
-Each case in docker_events.json is a Docker event as the docker-listener wodle
-hands it to the manager, reduced to what the rules read, and the rule that has
-to win for it (id and level). They are the scenarios checked by hand on
-2026-09-21 (wazuh/README.md), plus the older event format that still carries
-`status`: the lab rules have to work on both paths into them.
+Every *.json file here is a list of cases: an event and the rule that has to
+win for it (id and level).
+- docker_events.json: Docker events as the docker-listener wodle hands them to
+  the manager, reduced to what the rules read. They are the scenarios checked by
+  hand on 2026-09-21 (wazuh/README.md), plus the older event format that still
+  carries `status`: the lab rules have to work on both paths into them.
+- agent_status.json: the manager's own log lines for an agent starting,
+  stopping or being lost - the window in which nothing is watched.
 
 By default a throwaway manager is started from the image the lab runs, with
 only this checkout's local_rules.xml mounted, so what is tested is the file on
@@ -33,7 +36,6 @@ ROOT = HERE.parent.parent
 RULES = ROOT / "wazuh" / "single-node" / "config" / "wazuh_cluster" / "local_rules.xml"
 COMPOSE = ROOT / "wazuh" / "single-node" / "docker-compose.yml"
 LOGTEST = "/var/ossec/bin/wazuh-logtest"
-CASES = HERE / "docker_events.json"
 
 
 def manager_image():
@@ -44,7 +46,17 @@ def manager_image():
     return found.group(1)
 
 
+def load_cases():
+    cases = []
+    for path in sorted(HERE.glob("*.json")):
+        cases += json.loads(path.read_text(encoding="utf-8"))
+    return cases
+
+
 def event(case):
+    """The log line for a case: given verbatim, or built as a Docker event."""
+    if "log" in case:
+        return case["log"]
     attributes = {"name": "ci-probe", "image": "alpine:3.20", **case.get("attributes", {})}
     docker = {"Type": case.get("type", "container"), "Action": case["action"],
               "Actor": {"ID": "ci", "Attributes": attributes},
@@ -95,7 +107,7 @@ def main():
                         help="rules file for the throwaway manager (default: the lab's)")
     parser.add_argument("--wait", type=int, default=300, help="seconds to wait for the manager")
     args = parser.parse_args()
-    cases = json.loads(CASES.read_text(encoding="utf-8"))
+    cases = load_cases()
 
     container, throwaway = args.container, None
     if not container:

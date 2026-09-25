@@ -26,10 +26,13 @@ lab-safety gate has something to refuse.
 
 ## Wazuh rules
 
-[wazuh/](wazuh/) checks the lab's Wazuh rules against Docker events with
-`wazuh-logtest`. It covers every Docker scenario verified by hand on 2026-09-21
-([wazuh/README.md](../wazuh/README.md)), the volume events the docker-events
-proxy passes on, and the older event format that still carries `status`.
+[wazuh/](wazuh/) checks the lab's Wazuh rules with `wazuh-logtest`. It covers:
+- every Docker scenario verified by hand on 2026-09-21
+  ([wazuh/README.md](../wazuh/README.md));
+- the volume events the docker-events proxy passes on;
+- the older event format that still carries `status`;
+- the agent's own start, clean stop and loss, which bound the time in which
+  nothing is watched.
 
 ```powershell
 python tests\wazuh\run_logtest.py                                          # this checkout's rules, on a throwaway manager
@@ -39,7 +42,7 @@ python tests\wazuh\run_logtest.py --container wazuh-lab-wazuh.manager-1   # what
 The throwaway manager takes about half a minute and up to 1 GB. The running
 manager copies `local_rules.xml` only when it starts, so the two can differ.
 A copy of the rules with two deliberate faults (a changed level, the Tor rule
-matching a different service name) fails 2 of the 16 cases.
+matching a different service name) fails exactly the two cases that cover them.
 
 The file-integrity rules (100120-100122) are not covered. FIM events reach the
 manager through the agent's own channel, not as log lines wazuh-logtest reads.

@@ -96,4 +96,7 @@ docker compose -f wazuh/single-node/docker-compose.yml config --quiet
 - One agent is enrolled: `osint-lab-host` (001), which watches Docker events and the lab's
   configuration files. It reaches the manager on the internal network, so ports 1514/1515
   stay unpublished. See [wazuh/README.md](../wazuh/README.md).
+- `agents_disconnection_time` is **2m** (upstream 10m). The manager checks for lost agents
+  only once per that period, so at 10m a killed agent was reported 10-20 minutes later.
+  2m still clears the agent's 20 s keepalive and 60 s reconnect.
 - The dashboard login is the Wazuh demo password. Change it before any shared use.

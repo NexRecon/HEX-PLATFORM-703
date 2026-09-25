@@ -50,6 +50,9 @@ It held even when the client asked for exec events explicitly.
 | 100120 | 10 | **`.env` (the secrets) changed** |
 | 100121 | 8 | a compose file changed |
 | 100122 | 6 | another monitored configuration file changed |
+| 100130 | 7 | the Wazuh agent started: monitoring resumed, and files changed while it was stopped raised no alert |
+| 100131 | 7 | the Wazuh agent stopped cleanly: from now on nothing is watched |
+| 100132 | 10 | **the Wazuh agent was lost without a clean stop** (killed, crashed or cut off), reported within 2-4 minutes (`agents_disconnection_time` 2m) |
 
 The Tor and memory rules come from real incidents in this lab. On 2026-09-20,
 nifi, opencti and others were found dead with exit 137 hours after the fact. On
@@ -113,9 +116,18 @@ container.
 | file added to / removed from `compose/` | 100121 |
 | two scans of unchanged files | nothing |
 
-The Docker scenarios are also automated, in [tests/wazuh](../tests/wazuh/).
-There, `wazuh-logtest` checks the winning rule and its level for each event, as
-part of `.\scripts\ci.ps1`.
+On 2026-09-22:
+- `docker stop` of the agent raised 100131, and `docker start` raised 100130
+  three seconds later;
+- `docker kill` of the agent raised 100132 after 1 min 43 s.
+
+With the upstream `agents_disconnection_time` of 10m, the kill raised nothing
+in 15 minutes. The manager looks for lost agents only once per that period, so
+the alert can take up to twice as long.
+
+The Docker scenarios and the agent's start, stop and loss are also automated,
+in [tests/wazuh](../tests/wazuh/). There, `wazuh-logtest` checks the winning
+rule and its level for each event, as part of `.\scripts\ci.ps1`.
 
 ## Limits
 
@@ -130,9 +142,15 @@ part of `.\scripts\ci.ps1`.
   2026-09-22: `compose/docker-compose.misp.yml` changed at 11:18 with Wazuh
   stopped; the manager recorded the new version at the 11:30 scan and raised
   nothing. The same kind of change made with Wazuh running raised 100121
-  within five minutes. So stopping Wazuh, changing `.env` and starting it
-  again leaves no alert. Until the rules alert on the agent stopping and
-  coming back, treat any Wazuh downtime as unwatched time.
+  within five minutes. Since 2026-09-22 the window itself is visible:
+  - 100131 marks a clean stop, though it is often missing when the whole stack
+    stops, because the manager goes down with the agent;
+  - 100130 marks every start;
+  - 100132 marks an agent lost without a clean stop.
+
+  What changed inside the window still is not. Treat the time between a stop
+  (or the last alert) and 100130 as unwatched, and check `.env` and the compose
+  files against git and the backups for that time.
 - **Commands run inside containers are not watched.** Docker reports them the
   same way as health checks, password included, so the proxy drops all of them.
 - The dashboard still uses the Wazuh demo passwords (loopback only). Change
