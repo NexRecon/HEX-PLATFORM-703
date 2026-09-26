@@ -47,6 +47,21 @@
   the publisher wait for it. With an older checkout, start the connector again
   once MISP answers: `docker start osint-lab-opencti-connector-misp-1`.
 
+## Wazuh dashboard log fills with "sslv3 alert certificate unknown"
+- These are **client** errors: a browser opened https://127.0.0.1:8444, refused
+  the lab's self-signed certificate and dropped the connection. The dashboard
+  logs one per aborted handshake (71 of them on 2026-09-26). Accept the
+  certificate once in the browser, or import
+  `wazuh/single-node/config/wazuh_indexer_ssl_certs/root-ca.pem`. Nothing on the
+  server side is wrong: the manager logs no errors, and alerts keep arriving.
+
+## Wazuh errors at start: "Not yet initialized (you may need to run securityadmin)"
+- The indexer logs these for a few seconds while its security index is still
+  loading, and the manager logs `IndexerConnector initialization failed ...
+  retrying` until the indexer answers. The agent may log
+  `Unable to connect to ...:1514` until the manager is up. All three stop by
+  themselves; check the timestamps before treating them as a fault.
+
 ## Verify a single service health
 ```powershell
 docker inspect --format "{{.State.Health.Status}}" <container>
