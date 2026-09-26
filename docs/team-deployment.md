@@ -428,7 +428,7 @@ lab, and run the end-to-end suite after each.
 | RabbitMQ | 3.13 | community support ended 2024-09-17 | the 4.x release that the chosen OpenCTI version supports. *Done on 2026-09-22: 4.3, with OpenCTI's settings in `compose/rabbitmq.conf`* |
 | MinIO | release of 2024-08-17 | project archived 2026-04-25; images removed from Docker Hub 2026-09-11. The lab now pulls identical ones from quay.io | D5 |
 | OpenCTI and its connector | 6.2.18 | a 2024 release | the current release, with its matching connector. *Done on 2026-09-22: 7.260921.0. Every count matched before and after; see "The OpenCTI 7 upgrade" below* |
-| Wazuh | 4.9.0 | the current line is 4.14 | the current 4.x. The DockerListener patch refuses to apply to changed upstream code, so the upgrade shows whether it is still needed |
+| Wazuh | 4.9.0 | the current line is 4.14 | the current 4.x. The DockerListener patch refuses to apply to changed upstream code, so the upgrade shows whether it is still needed. *Done on 2026-09-26: 4.14.8, and the patch is still needed; see "The Wazuh 4.14.8 upgrade" below* |
 | MongoDB | 7.0 | supported until 2027-08-31 | keep; 8.0 later |
 | Redis | 7.4 | supported until 2029-12-01 | keep |
 
@@ -442,9 +442,9 @@ findings that already have a fix.
 | `opencti/platform:6.2.18` | 22 | 283 | Alpine 3.20, **end of life** |
 | `opencti/worker:6.2.18` | 4 | 38 | Alpine 3.20, **end of life** |
 | `opencti/connector-misp:6.2.18` | 4 | 38 | Alpine 3.20, **end of life** |
-| `wazuh/wazuh-indexer:4.9.0` | 13 | 304 | Amazon Linux 2023 (September 2024 build) |
-| `wazuh/wazuh-dashboard:4.9.0` | 12 | 331 | Amazon Linux 2023 (September 2024 build) |
-| `wazuh/wazuh-manager:4.9.0` | 8 | 372 | Amazon Linux 2023 (September 2024 build) |
+| `wazuh/wazuh-indexer` 4.9.0 → 4.14.8 | 13 → 12 | 304 → 72 | Amazon Linux 2023, September 2024 → August 2026 build |
+| `wazuh/wazuh-dashboard` 4.9.0 → 4.14.8 | 12 → 3 | 331 → 57 | as above |
+| `wazuh/wazuh-manager` 4.9.0 → 4.14.8 | 8 → 7 | 372 → 149 | as above |
 | `apache/nifi:1.28.0` | 15 | 93 | Debian 11, **end of life** |
 | `elasticsearch:8.15.0` | 9 | 77 | Ubuntu 20.04, **end of life** |
 | `kibana:8.15.0` | 6 | 113 | Ubuntu 20.04, **end of life** |
@@ -534,6 +534,42 @@ answered.
 
 For D5: OpenCTI's own docker setup now ships `pgsty/silo`, the MinIO fork, as
 its object store.
+
+### The Wazuh 4.14.8 upgrade (2026-09-26)
+
+Indexer, manager, dashboard and the lab's own agent image went from 4.9.0 to
+4.14.8, after a cold backup of all fifteen Wazuh volumes.
+
+**What it took beyond new tags:**
+- 4.14 moved the indexer's mounted certificates and configuration under
+  `config/` (`/usr/share/wazuh-indexer/config/certs/…`, `…/config/opensearch.yml`,
+  `…/config/opensearch-security/internal_users.yml`). On the old paths the
+  indexer does not start.
+- The indexer and dashboard configuration carried no lab changes, so those files
+  were replaced with the 4.14.8 versions. `wazuh_manager.conf` was rebuilt as
+  upstream 4.14.8 plus the lab's two changes (`agents_disconnection_time` 2m,
+  vulnerability detection off), which also brought in the three malicious-IOC
+  lists that 4.14 adds.
+- The agent image is rebuilt from the 4.14.8 packages. Wazuh's docker-listener
+  still hands every read to `json.loads` (unchanged in 4.14.8), so the lab's
+  patch still applies, and the build fails if it ever stops matching. Wazuh now
+  publishes an official agent image, which the lab does not use yet: it would
+  still need the patch, this lab's `ossec.conf` and its entrypoint.
+- OpenSearch went 2.13 to 2.19, the same major, so the indices were kept.
+
+**Checks:** agent 001 stayed enrolled and active; the alert indices from
+2026-09-20 on were preserved; 20/20 rule cases passed; a container start raised
+100101 one second later; a change under `compose/` raised 100121 at the next
+scan; the manager API answers, with `run_as` allowed for `wazuh-wui` as the
+4.14.8 dashboard configuration expects. The stack idles at about 2.4 GB, up
+from 2.0.
+
+**Scan after** (fixable CRITICAL/HIGH): manager 8/372 → 7/149, indexer
+13/304 → 12/72, dashboard 12/331 → 3/57, and the lab's own agent image 0/0.
+What is left sits mostly in the Go binaries Wazuh ships inside the images, not
+in the operating system: the manager's OS packages went from 241 findings to
+38. Nothing here is reachable from outside the VPN in the Phase 2 design, but
+it is the reason the images have to keep being pulled and scanned.
 
 ## 12. Order of work
 

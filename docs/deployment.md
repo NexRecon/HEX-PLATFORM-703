@@ -24,7 +24,7 @@ On 16 GB, run **core plus one heavy stack** at a time.
 | core | Elasticsearch, Kibana, MongoDB, MinIO, Redis, NiFi, collectors, alerter (~30 MB) | ~3.9 GB | `.\scripts\start.ps1 core` | `.\scripts\stop.ps1 core` |
 | ti | OpenCTI, worker, RabbitMQ (reuses core Elasticsearch, Redis, MinIO) | ~0.7 GB, more during first boot | `.\scripts\start.ps1 ti` | `.\scripts\stop.ps1 ti` |
 | misp | MISP core, MariaDB, Valkey, misp-publisher (pipeline IOCs -> MISP, ~35 MB) | ~0.7 GB, more during first boot | `.\scripts\start.ps1 misp` | `.\scripts\stop.ps1 misp` |
-| wazuh | Wazuh indexer, manager, dashboard, the lab agent and its Docker-events proxy (`wazuh/single-node`, compose project `wazuh-lab`) | ~2.0 GB | `.\scripts\start.ps1 wazuh` | `.\scripts\stop.ps1 wazuh` |
+| wazuh | Wazuh 4.14.8 indexer, manager, dashboard, the lab agent and its Docker-events proxy (`wazuh/single-node`, compose project `wazuh-lab`) | ~2.4 GB | `.\scripts\start.ps1 wazuh` | `.\scripts\stop.ps1 wazuh` |
 
 - `stop.ps1 ti` and `stop.ps1 misp` stop only that stack; core keeps running.
 - `stop.ps1 all` stops every lab container, Wazuh included. Nothing is deleted.

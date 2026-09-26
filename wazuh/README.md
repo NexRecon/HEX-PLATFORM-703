@@ -13,7 +13,7 @@ lab config files ──read-only mount──────────────
 | Part | Where | What it does |
 |---|---|---|
 | `docker-events` | [docker-events/haproxy.cfg](docker-events/haproxy.cfg) | the only container holding the Docker socket; answers `/_ping`, `/version` and a filtered `/events`, nothing else |
-| `wazuh.agent` | [agent/](agent/) | Wazuh 4.9.0 agent built from the official packages: Docker events and file integrity |
+| `wazuh.agent` | [agent/](agent/) | Wazuh 4.14.8 agent built from the official packages: Docker events and file integrity |
 | lab rules | [single-node/config/wazuh_cluster/local_rules.xml](single-node/config/wazuh_cluster/local_rules.xml) | ids 1001xx, copied into the manager at every start |
 
 ## Why the socket sits behind a proxy
@@ -124,6 +124,13 @@ On 2026-09-22:
 With the upstream `agents_disconnection_time` of 10m, the kill raised nothing
 in 15 minutes. The manager looks for lost agents only once per that period, so
 the alert can take up to twice as long.
+
+On 2026-09-26, after the upgrade to 4.14.8, the checks were repeated on the new
+version: agent 001 stayed enrolled and active, the alert history was kept,
+20/20 rule cases passed, a container started outside the lab's projects raised
+100101 one second later, and a file added under `compose/` raised 100121 at the
+next scan. The probe that ran 14 seconds before the listener finished starting
+raised nothing, which is the start-up gap above, not a fault.
 
 The Docker scenarios and the agent's start, stop and loss are also automated,
 in [tests/wazuh](../tests/wazuh/). There, `wazuh-logtest` checks the winning

@@ -1,5 +1,5 @@
 # Wazuh single-node - adapted for the local lab.
-# Based on wazuh/wazuh-docker v4.9.0 (GPLv2).
+# Based on wazuh/wazuh-docker v4.14.8 (GPLv2).
 # Changes vs upstream: separate project name, loopback-only ports,
 # dashboard on 8444 (avoids MISP/NiFi 8443), mem limits.
 # Run from THIS directory:
@@ -10,7 +10,7 @@ name: wazuh-lab
 
 services:
   wazuh.manager:
-    image: wazuh/wazuh-manager:4.9.0
+    image: wazuh/wazuh-manager:4.14.8
     hostname: wazuh.manager
     restart: "no"    # lab: no auto-start after host reboot (start with scripts/wazuh_up.ps1)
     mem_limit: 1g
@@ -49,7 +49,7 @@ services:
       - ./config/wazuh_cluster/local_rules.xml:/wazuh-config-mount/etc/rules/local_rules.xml
 
   wazuh.indexer:
-    image: wazuh/wazuh-indexer:4.9.0
+    image: wazuh/wazuh-indexer:4.14.8
     hostname: wazuh.indexer
     restart: "no"    # lab: no auto-start after host reboot (start with scripts/wazuh_up.ps1)
     mem_limit: 2g
@@ -60,16 +60,16 @@ services:
       nofile:  { soft: 65536, hard: 65536 }
     volumes:
       - wazuh-indexer-data:/var/lib/wazuh-indexer
-      - ./config/wazuh_indexer_ssl_certs/root-ca.pem:/usr/share/wazuh-indexer/certs/root-ca.pem
-      - ./config/wazuh_indexer_ssl_certs/wazuh.indexer-key.pem:/usr/share/wazuh-indexer/certs/wazuh.indexer.key
-      - ./config/wazuh_indexer_ssl_certs/wazuh.indexer.pem:/usr/share/wazuh-indexer/certs/wazuh.indexer.pem
-      - ./config/wazuh_indexer_ssl_certs/admin.pem:/usr/share/wazuh-indexer/certs/admin.pem
-      - ./config/wazuh_indexer_ssl_certs/admin-key.pem:/usr/share/wazuh-indexer/certs/admin-key.pem
-      - ./config/wazuh_indexer/wazuh.indexer.yml:/usr/share/wazuh-indexer/opensearch.yml
-      - ./config/wazuh_indexer/internal_users.yml:/usr/share/wazuh-indexer/opensearch-security/internal_users.yml
+      - ./config/wazuh_indexer_ssl_certs/root-ca.pem:/usr/share/wazuh-indexer/config/certs/root-ca.pem
+      - ./config/wazuh_indexer_ssl_certs/wazuh.indexer-key.pem:/usr/share/wazuh-indexer/config/certs/wazuh.indexer.key
+      - ./config/wazuh_indexer_ssl_certs/wazuh.indexer.pem:/usr/share/wazuh-indexer/config/certs/wazuh.indexer.pem
+      - ./config/wazuh_indexer_ssl_certs/admin.pem:/usr/share/wazuh-indexer/config/certs/admin.pem
+      - ./config/wazuh_indexer_ssl_certs/admin-key.pem:/usr/share/wazuh-indexer/config/certs/admin-key.pem
+      - ./config/wazuh_indexer/wazuh.indexer.yml:/usr/share/wazuh-indexer/config/opensearch.yml
+      - ./config/wazuh_indexer/internal_users.yml:/usr/share/wazuh-indexer/config/opensearch-security/internal_users.yml
 
   wazuh.dashboard:
-    image: wazuh/wazuh-dashboard:4.9.0
+    image: wazuh/wazuh-dashboard:4.14.8
     hostname: wazuh.dashboard
     restart: "no"    # lab: no auto-start after host reboot (start with scripts/wazuh_up.ps1)
     mem_limit: 1g
@@ -119,7 +119,7 @@ services:
     build:
       context: ../..
       dockerfile: wazuh/agent/Dockerfile
-    image: osint-wazuh-agent:4.9.0
+    image: osint-wazuh-agent:4.14.8
     hostname: osint-lab-host
     restart: "no"
     mem_limit: 256m
