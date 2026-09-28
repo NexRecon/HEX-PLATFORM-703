@@ -117,16 +117,19 @@ get, post, put, delete = (lambda p: call("GET", p),
 def s3_common(creds_id):
     return {"Region": S3_REGION,
             "Endpoint Override URL": f"http://{ENV.get('MINIO_ENDPOINT', 'minio:9000')}",
-            "AWS Credentials Provider service": creds_id}
+            "AWS Credentials Provider Service": creds_id,
+            # the endpoint is a bare hostname (minio, seaweedfs), so the bucket
+            # cannot be a subdomain of it
+            "Use Path Style Access": "true"}
 
 
-def processors(creds_id, es_id):
+def processors(creds_id, es_id, mongo_id):
     """(key, type, name, position, properties, scheduling, auto-terminate)"""
     s3 = s3_common(creds_id)
     return [
         ("list", "org.apache.nifi.processors.aws.s3.ListS3",
          "1 - List raw batches", (0, 0),
-         dict(s3, Bucket=RAW_BUCKET, prefix="raw/"),
+         dict(s3, Bucket=RAW_BUCKET, Prefix="raw/"),
          {"schedulingPeriod": "30 sec"}, []),
 
         ("fetch", "org.apache.nifi.processors.aws.s3.FetchS3Object",
@@ -222,20 +225,18 @@ def processors(creds_id, es_id):
 
         ("to_es", "org.apache.nifi.processors.elasticsearch.PutElasticsearchJson",
          "9 - Store observable (Elasticsearch)", (-300, 1600),
-         {"el-rest-fetch-index": ES_INDEX,
-          "put-es-json-id-attr": "event_id",     # deterministic id -> upsert, not duplicate
-          "put-es-record-index-op": "index",
+         {"Index": ES_INDEX,
+          "Identifier Attribute": "event_id",    # deterministic id -> upsert, not duplicate
+          "Index Operation": "index",
           # a document ES rejects inside a successful _bulk call (bad date,
-          # mapping clash) otherwise still goes to `success` and is lost without
-          # a trace; this sends it to `errors` -> dead letter and logs the reason
-          "put-es-json-error-documents": "true",
-          "put-es-record-log-error-responses": "true",
-          "el-rest-client-service": es_id},
-         {}, ["success"]),
+          # mapping clash) goes to `errors` -> dead letter; this logs the reason
+          "Log Error Responses": "true",
+          "Client Service": es_id},
+         {}, ["successful", "original"]),
 
         ("to_mongo", "org.apache.nifi.processors.mongodb.PutMongo",
          "10 - Store envelope + provenance (MongoDB)", (300, 1400),
-         {"Mongo URI": ENV_MONGO_URI, "Mongo Database Name": ENV.get("MONGO_DB", "osint"),
+         {"Client Service": mongo_id, "Mongo Database Name": ENV.get("MONGO_DB", "osint"),
           "Mongo Collection Name": MONGO_COLLECTION,
           "Mode": "update", "Upsert": "true", "Update Query Key": "event_id"},
          {}, ["success"]),
@@ -320,7 +321,7 @@ def wait_for_state(service_ids, state, timeout=90):
 def disable_services(pg_id):
     disabled = []
     for cs in get(f"/flow/process-groups/{pg_id}/controller-services")["controllerServices"]:
-        if cs["component"]["state"] == "ENABLED":
+        if cs["component"]["state"] in ("ENABLED", "ENABLING"):
             put(f"/controller-services/{cs['id']}/run-status",
                 {"revision": cs["revision"], "state": "DISABLED"})
             disabled.append(cs["id"])
@@ -355,23 +356,29 @@ def build():
                   "component": {"name": "minio-credentials",
                                 "type": "org.apache.nifi.processors.aws.credentials.provider."
                                         "service.AWSCredentialsProviderControllerService",
-                                "properties": {"Access Key": ENV["MINIO_ROOT_USER"],
-                                               "Secret Key": ENV["MINIO_ROOT_PASSWORD"]}}})
+                                "properties": {"Access Key ID": ENV["MINIO_ROOT_USER"],
+                                               "Secret Access Key": ENV["MINIO_ROOT_PASSWORD"]}}})
     es = post(f"/process-groups/{pg_id}/controller-services",
               {"revision": {"version": 0},
                "component": {"name": "elasticsearch-client",
                              "type": "org.apache.nifi.elasticsearch.ElasticSearchClientServiceImpl",
-                             "properties": {"el-cs-http-hosts": "http://elasticsearch:9200",
-                                            "el-cs-username": "elastic",
-                                            "el-cs-password": ENV["ELASTIC_PASSWORD"]}}})
-    for svc in (creds, es):
+                             "properties": {"HTTP Hosts": "http://elasticsearch:9200",
+                                            "Authorization Scheme": "BASIC",
+                                            "Username": "elastic",
+                                            "Password": ENV["ELASTIC_PASSWORD"]}}})
+    mongo = post(f"/process-groups/{pg_id}/controller-services",
+                 {"revision": {"version": 0},
+                  "component": {"name": "mongodb-client",
+                                "type": "org.apache.nifi.mongodb.MongoDBControllerService",
+                                "properties": {"Mongo URI": ENV_MONGO_URI}}})
+    for svc in (creds, es, mongo):
         put(f"/controller-services/{svc['id']}/run-status",
             {"revision": svc["revision"], "state": "ENABLED"})
-    wait_for_state([creds["id"], es["id"]], "ENABLED")
+    wait_for_state([creds["id"], es["id"], mongo["id"]], "ENABLED")
     print("controller services enabled")
 
     ids = {}
-    for key, ptype, name, (x, y), props, sched, auto in processors(creds["id"], es["id"]):
+    for key, ptype, name, (x, y), props, sched, auto in processors(creds["id"], es["id"], mongo["id"]):
         cfg = {"properties": props, "autoTerminatedRelationships": auto}
         cfg.update(sched)
         created = post(f"/process-groups/{pg_id}/processors",

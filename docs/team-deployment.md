@@ -431,7 +431,7 @@ lab, and run the end-to-end suite after each.
 
 | Component | Lab | Status | Target |
 |---|---|---|---|
-| NiFi | 1.28.0 | 1.x support ended 2024-12-08; the last 1.x release is 1.28.1 | 2.x. The flow uses only standard processors, with no scripts, variables or templates, and `build_flow.py` rebuilds it. The work is checking each type and property there against NiFi 2, then running the end-to-end suite |
+| NiFi | 1.28.0 | 1.x support ended 2024-12-08; the last 1.x release is 1.28.1 | 2.x. The flow uses only standard processors, with no scripts, variables or templates, and `build_flow.py` rebuilds it. *Done on 2026-09-28: 2.12.0; see "The NiFi 2.12.0 upgrade" below* |
 | Elasticsearch, Kibana | 8.15.0 | 8.x is maintained until 2027-01-15, but only its last minor, 8.19, still gets fixes | 8.19 first (same major, the smallest step); 9.x as a separate project |
 | RabbitMQ | 3.13 | community support ended 2024-09-17 | the 4.x release that the chosen OpenCTI version supports. *Done on 2026-09-22: 4.3, with OpenCTI's settings in `compose/rabbitmq.conf`* |
 | MinIO | release of 2024-08-17 | project archived 2026-04-25; images removed from Docker Hub 2026-09-11. The lab now pulls identical ones from quay.io | D5 |
@@ -453,7 +453,7 @@ findings that already have a fix.
 | `wazuh/wazuh-indexer` 4.9.0 → 4.14.8 | 13 → 12 | 304 → 72 | Amazon Linux 2023, September 2024 → August 2026 build |
 | `wazuh/wazuh-dashboard` 4.9.0 → 4.14.8 | 12 → 3 | 331 → 57 | as above |
 | `wazuh/wazuh-manager` 4.9.0 → 4.14.8 | 8 → 7 | 372 → 149 | as above |
-| `apache/nifi:1.28.0` | 15 | 93 | Debian 11, **end of life** |
+| `apache/nifi` 1.28.0 → 2.12.0 | 15 → 0 | 93 → 6 | Debian 11, **end of life** → Debian 12 |
 | `elasticsearch:8.15.0` | 9 | 77 | Ubuntu 20.04, **end of life** |
 | `kibana:8.15.0` | 6 | 113 | Ubuntu 20.04, **end of life** |
 | `misp-core:v2.5.45` | 12 | 37 | Debian 13 |
@@ -542,6 +542,35 @@ answered.
 
 For D5: OpenCTI's own docker setup now ships `pgsty/silo`, the MinIO fork, as
 its object store.
+
+### The NiFi 2.12.0 upgrade (2026-09-28)
+
+`apache/nifi` went from 1.28.0 to 2.12.0. The flow is generated, so nothing was
+migrated: `nifi/build_flow.py` was changed to NiFi 2's names and the group rebuilt.
+
+**What it took beyond a new tag:**
+- NiFi 2 does not read the 1.x configuration in the old volume, so the service uses
+  new volumes (`nifi2_conf`, `nifi2_state`, `nifi2_repo`). The three 1.28 volumes
+  were left in place, backed up in `backups/20260928-114554`, which makes rollback
+  a matter of the tag and the volume names. They can be removed once the new
+  flow has run for a while.
+- Properties renamed: `Access Key`/`Secret Key` are `Access Key ID`/`Secret Access
+  Key`; the Elasticsearch client takes `HTTP Hosts` plus `Authorization Scheme`
+  `BASIC`, `Username` and `Password`; the S3 processors take `AWS Credentials
+  Provider Service` (capital S) and `Prefix`; `PutElasticsearchJson` takes `Index`,
+  `Identifier Attribute`, `Index Operation`, `Log Error Responses` and `Client
+  Service`, and its success relationships are `successful` and `original`.
+- `PutMongo` no longer takes a URI: it needs a `MongoDBControllerService`, which
+  `build_flow.py` now creates (`mongodb-client`).
+- The S3 processors now need `Use Path Style Access`, or NiFi asks for
+  `<bucket>.minio` as a hostname. This also holds for SeaweedFS (D5).
+- `disable_services` now also disables a service stuck in `ENABLING`, so a deploy
+  that failed halfway can be rebuilt.
+
+**Checked:** the flow deploys with no validation errors; `.\scripts\test.ps1 -E2E`
+passes (20 tests; the 4 MISP tests skip while MISP is stopped), including that a
+document Elasticsearch rejects still reaches the dead letter. ListS3 started with an
+empty state and re-read every batch; the deterministic ids meant no duplicates.
 
 ### The Wazuh 4.14.8 upgrade (2026-09-26)
 
