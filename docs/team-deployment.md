@@ -560,7 +560,9 @@ the same Elasticsearch, and were carried over with it.
 (the only additions are three empty internal alert indices that 8.19 creates); all
 28 Kibana saved objects survived, and the three dashboards export with all their
 references and no missing one; `.\scripts\test.ps1 -E2E` passes (20 tests, the 4
-MISP ones skipped while MISP is stopped). The dashboards were not looked at in a
+MISP ones skipped while MISP is stopped). OpenCTI 7.260921.0 was started against
+it: no errors, and its own counts (1,347 domain objects, 1,319 observables) equal the
+index counts from before the upgrade. The dashboards were not looked at in a
 browser: that needs the `elastic` password typed into a login form.
 
 ### The NiFi 2.12.0 upgrade (2026-09-28)
