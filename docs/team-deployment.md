@@ -58,6 +58,14 @@ rest of this document assumes the recommendation.
 | D8 | Rules for real data: default TLP, how long each kind of data is kept, and what personal data may be stored | Default TLP:AMBER. Keep raw batches 90 days, and observables and alerts 1 year. From personal channels, keep the indicators and a link, not the message text | §7 |
 | D9 | Tor / `.onion` | Stays off. If it is ever needed, it runs on its own isolated machine, never on the platform | §7 |
 
+**Owner's answer, 2026-09-28: D1–D9 are accepted as recommended.** Two of them
+do not switch anything on by themselves:
+
+- **D1** is a yes to the direction only. No real source is collected until the
+  legal review of that source is done (step 8 of [§12](#12-order-of-work)).
+- **D5** stays conditional: SeaweedFS replaces MinIO only when the end-to-end suite
+  passes against it. `OBJECT_STORE_PROVIDER=minio` stays in `.env.example` until then.
+
 ## 2. Topology and sizing
 
 ```mermaid
