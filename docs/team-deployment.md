@@ -432,7 +432,7 @@ lab, and run the end-to-end suite after each.
 | Component | Lab | Status | Target |
 |---|---|---|---|
 | NiFi | 1.28.0 | 1.x support ended 2024-12-08; the last 1.x release is 1.28.1 | 2.x. The flow uses only standard processors, with no scripts, variables or templates, and `build_flow.py` rebuilds it. *Done on 2026-09-28: 2.12.0; see "The NiFi 2.12.0 upgrade" below* |
-| Elasticsearch, Kibana | 8.15.0 | 8.x is maintained until 2027-01-15, but only its last minor, 8.19, still gets fixes | 8.19 first (same major, the smallest step); 9.x as a separate project |
+| Elasticsearch, Kibana | 8.15.0 | 8.x is maintained until 2027-01-15, but only its last minor, 8.19, still gets fixes | 8.19 first (same major, the smallest step); 9.x as a separate project. *Done on 2026-09-28: 8.19.22; see "The Elasticsearch and Kibana 8.19.22 upgrade" below* |
 | RabbitMQ | 3.13 | community support ended 2024-09-17 | the 4.x release that the chosen OpenCTI version supports. *Done on 2026-09-22: 4.3, with OpenCTI's settings in `compose/rabbitmq.conf`* |
 | MinIO | release of 2024-08-17 | project archived 2026-04-25; images removed from Docker Hub 2026-09-11. The lab now pulls identical ones from quay.io | D5 |
 | OpenCTI and its connector | 6.2.18 | a 2024 release | the current release, with its matching connector. *Done on 2026-09-22: 7.260921.0. Every count matched before and after; see "The OpenCTI 7 upgrade" below* |
@@ -454,8 +454,8 @@ findings that already have a fix.
 | `wazuh/wazuh-dashboard` 4.9.0 → 4.14.8 | 12 → 3 | 331 → 57 | as above |
 | `wazuh/wazuh-manager` 4.9.0 → 4.14.8 | 8 → 7 | 372 → 149 | as above |
 | `apache/nifi` 1.28.0 → 2.12.0 | 15 → 0 | 93 → 6 | Debian 11, **end of life** → Debian 12 |
-| `elasticsearch:8.15.0` | 9 | 77 | Ubuntu 20.04, **end of life** |
-| `kibana:8.15.0` | 6 | 113 | Ubuntu 20.04, **end of life** |
+| `elasticsearch` 8.15.0 → 8.19.22 | 9 → 0 | 77 → 0 | Ubuntu 20.04, **end of life** → Ubuntu 24.04 |
+| `kibana` 8.15.0 → 8.19.22 | 6 → 0 | 113 → 3 | as above |
 | `misp-core:v2.5.45` | 12 | 37 | Debian 13 |
 | MinIO server, 2024-08-17 release | 7 | 122 | UBI 9 |
 | MinIO `mc`, 2025-08-13 release | 2 | 45 | UBI 9 |
@@ -542,6 +542,26 @@ answered.
 
 For D5: OpenCTI's own docker setup now ships `pgsty/silo`, the MinIO fork, as
 its object store.
+
+### The Elasticsearch and Kibana 8.19.22 upgrade (2026-09-28)
+
+Both went from 8.15.0 to 8.19.22 in place, the last 8.x minor. 8.19.23 was announced
+by Elastic's release API, but its images were not published yet, so the newest tag
+that exists for both was used.
+
+**What it took:** nothing beyond the two tags. Kibana and the alerter stopped with
+Elasticsearch, and the `es_data` volume was backed up cold first
+(`backups/20260928-121140`, checksum verified with `restore.ps1 -Verify`), because a
+data directory that 8.19 has opened cannot be opened by 8.15 again. Rolling back
+means restoring that backup and the two tags. OpenCTI's `opencti_*` indices live in
+the same Elasticsearch, and were carried over with it.
+
+**Checked:** cluster green; the index list and every document count are as before
+(the only additions are three empty internal alert indices that 8.19 creates); all
+28 Kibana saved objects survived, and the three dashboards export with all their
+references and no missing one; `.\scripts\test.ps1 -E2E` passes (20 tests, the 4
+MISP ones skipped while MISP is stopped). The dashboards were not looked at in a
+browser: that needs the `elastic` password typed into a login form.
 
 ### The NiFi 2.12.0 upgrade (2026-09-28)
 
