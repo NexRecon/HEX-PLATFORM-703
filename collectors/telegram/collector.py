@@ -28,7 +28,13 @@ class TelegramCollector(Collector):
         self._gateway = None          # injected by the runner for offset storage
 
     def load_config(self):
+        channels = {item.strip().lower().lstrip("@")
+                    for item in (self.var("CHANNELS", "") or "").split(",")
+                    if item.strip()}
+        keep_text = str(self.var("KEEP_MESSAGE_TEXT", "false")).lower() in ("1", "true", "yes", "on")
         return {"token": (self.env.get("TELEGRAM_BOT_TOKEN") or "").strip(),
+                "channels": channels,
+                "keep_text": keep_text,
                 "limit": int(self.var("LIMIT", "100")),
                 "min_interval": float(self.var("MIN_REQUEST_INTERVAL", "3"))}
 
@@ -59,6 +65,8 @@ class TelegramCollector(Collector):
     def fetch(self):
         if not self.config["token"]:
             raise CollectorError("TELEGRAM_BOT_TOKEN is not set")
+        if not self.config["channels"]:
+            raise CollectorError("COLLECTOR_TELEGRAM_CHANNELS is not set")
         fetcher = Fetcher(allowed_hosts={API_HOST}, min_interval=self.config["min_interval"])
         offset = self._load_offset()
         try:
@@ -83,6 +91,11 @@ class TelegramCollector(Collector):
                 continue
             chat = message.get("chat", {})
             channel = chat.get("username") or str(chat.get("id", "unknown"))
+            if str(channel).lower().lstrip("@") not in self.config["channels"]:
+                continue
+            username = chat.get("username")
+            message_url = (f"https://t.me/{username}/{message.get('message_id')}"
+                           if username else None)
             records.append({
                 "id": f"{chat.get('id')}:{message.get('message_id')}",
                 "channel": channel,
@@ -90,6 +103,7 @@ class TelegramCollector(Collector):
                 "content": message.get("text") or message.get("caption") or "",
                 "date": message.get("date"),
                 "source": f"telegram:{channel}",
+                "message_url": message_url,
             })
         if highest > offset:
             self._save_offset(highest)
@@ -102,5 +116,15 @@ class TelegramCollector(Collector):
             for ioc in extract_iocs(record.get("content", "")):
                 iocs.append({**ioc, "source": record["source"],
                              **({"first_seen": seen} if seen else {}),
-                             "context_title": record.get("channel_title")})
+                             "context_title": record.get("channel_title"),
+                             **({"source_ref": record["message_url"]}
+                                if record.get("message_url") else {})})
         return [("IOC", iocs)] if iocs else []
+
+    def prepare_for_storage(self, records):
+        if self.config["keep_text"]:
+            return records
+        # Store the channel, timestamp and public message link, while keeping
+        # the message text only long enough for derive() to extract indicators.
+        return [{k: v for k, v in record.items() if k not in ("content", "text", "caption")}
+                for record in records]

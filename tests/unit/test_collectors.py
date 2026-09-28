@@ -127,6 +127,19 @@ class Telegram(unittest.TestCase):
         self.assertNotIn(fixtures.TELEGRAM_TOKEN, str(caught.exception))
         self.assertIn("[REDACTED_TOKEN]", str(caught.exception))
 
+    def test_message_text_is_not_persisted_by_default(self):
+        records, _ = collect(self.collector())
+        stored = self.collector().prepare_for_storage(records)
+        self.assertNotIn("content", stored[0])
+        self.assertEqual(stored[0]["message_url"],
+                         "https://t.me/lab_verify_channel/42")
+
+    def test_channel_allowlist_is_required(self):
+        env = fixtures.collector_env(COLLECTOR_TELEGRAM_CHANNELS="other_channel")
+        collector = fixtures.telegram_without_state(TelegramCollector(env))
+        with fixtures.fixture_network():
+            self.assertEqual(collector.fetch(), [])
+
 
 class FakeGateway:
     """Stands in for ingestion.Gateway and accepts everything."""

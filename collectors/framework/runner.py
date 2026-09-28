@@ -54,8 +54,9 @@ def run_one(gw, collector):
     records = [redact_record(r) for r in records]
     run["collected"] = len(records)
 
+    storage_records = collector.prepare_for_storage(records)
     by_source = {}
-    for record in records:
+    for record in storage_records:
         by_source.setdefault(collector.source_for(record), []).append(record)
 
     emissions = [(collector.data_type, by_source)]

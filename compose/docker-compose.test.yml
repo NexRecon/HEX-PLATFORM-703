@@ -43,6 +43,7 @@ services:
       - MISP_URL=https://misp-core
       - MISP_KEY=${MISP_ADMIN_KEY}
       - MISP_VERIFY_TLS=false
+      - COLLECTOR_TELEGRAM_CHANNELS=lab_verify_channel
       - INGEST_SPOOL_DIR=/tmp/ingest-spool     # never the collectors' real spool
       - PYTHONDONTWRITEBYTECODE=1
     mem_limit: 512m

@@ -31,7 +31,7 @@ COLLECTOR_RSS_FEEDS=https://example.org/feed.xml,https://another.test/rss
 | `ahmia` | `ONION_CONTENT` | dark-web search results (metadata only) | queries |
 | `torbot` | `ONION_CONTENT` | .onion pages, passively | seeds + `--profile tor` |
 | `paste` | `PASTE_ITEM` | paste / leak listings | source URLs |
-| `telegram` | `TELEGRAM_MESSAGE` | posts in channels the bot joined | `TELEGRAM_BOT_TOKEN` |
+| `telegram` | `TELEGRAM_MESSAGE` | posts in explicitly allowlisted channels the bot joined | `TELEGRAM_BOT_TOKEN` + `COLLECTOR_TELEGRAM_CHANNELS` |
 
 ## No route out in Phase 1
 
@@ -62,6 +62,13 @@ deterministic `event_id` and flows into `ti-observables` like any other.
 Indicators are extracted with `framework/extract.py`, which refangs `hxxp://`
 and `example[.]com` first, and skips a domain that is already inside a URL it
 reported.
+
+Telegram has an additional privacy boundary: `COLLECTOR_TELEGRAM_CHANNELS` is a
+required comma-separated allowlist of public usernames or chat IDs. A bot token
+alone never enables collection. The message text is used in memory to extract
+indicators, then omitted from the stored `TELEGRAM_MESSAGE` record by default;
+the record keeps its channel, timestamp and public `t.me` link. Set
+`COLLECTOR_TELEGRAM_KEEP_MESSAGE_TEXT=true` only after the data policy allows it.
 
 A derived IOC takes the item's own date as `first_seen`, converted to ISO 8601
 by `iso_timestamp` (an RSS `pubDate` is RFC 822, Telegram gives Unix time). When

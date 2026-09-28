@@ -87,6 +87,7 @@ def collector_env(**overrides):
         "COLLECTOR_TORBOT_SEEDS": TORBOT_SEED,
         "COLLECTOR_PASTE_SOURCES": PASTE_SOURCE,
         "TELEGRAM_BOT_TOKEN": TELEGRAM_TOKEN,
+        "COLLECTOR_TELEGRAM_CHANNELS": "lab_verify_channel",
     }
     for name in ("RSS", "AHMIA", "TORBOT", "PASTE", "TELEGRAM"):
         env[f"COLLECTOR_{name}_ENABLED"] = "true"

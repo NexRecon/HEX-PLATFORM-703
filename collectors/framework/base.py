@@ -85,6 +85,14 @@ class Collector(ABC):
         """
         return []
 
+    def prepare_for_storage(self, records):
+        """Return the content-safe form persisted as the source record.
+
+        Derivation runs before this hook, so a collector can extract indicators
+        from text while applying a stricter retention policy to the stored item.
+        """
+        return records
+
     def source_for(self, record):
         """Which feed a record came from. Override when one collector covers many."""
         return record.get("source") or self.name
