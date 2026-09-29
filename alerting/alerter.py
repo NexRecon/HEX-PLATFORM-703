@@ -234,11 +234,11 @@ class Store:
 
 
 class Elastic:
-    def __init__(self, url, password, timeout=60):
+    def __init__(self, url, user, password, timeout=60):
         self.url = url.rstrip("/")
         self.timeout = timeout
         self.session = requests.Session()
-        self.session.auth = ("elastic", password)
+        self.session.auth = (user, password)
 
     def _call(self, method, path, **kwargs):
         try:
@@ -366,7 +366,7 @@ def main(argv=None):
     env = os.environ
     store = Store(MongoClient(env["MONGO_URI"], serverSelectionTimeoutMS=5000)[
         env.get("MONGO_DB", "osint")])
-    es = Elastic(env.get("ES_URL", "http://elasticsearch:9200"), env["ELASTIC_PASSWORD"])
+    es = Elastic(env.get("ES_URL", "http://elasticsearch:9200"), env["ES_USER"], env["ES_PASSWORD"])
     minio = Minio(env.get("MINIO_ENDPOINT", "minio:9000"), access_key=env["MINIO_ROOT_USER"],
                   secret_key=env["MINIO_ROOT_PASSWORD"], secure=False)
     options = dict(watchlist=parse_watchlist(env.get("ALERT_WATCHLIST", "LAB-APT-01+LAB-MALWARE-Xeno")),

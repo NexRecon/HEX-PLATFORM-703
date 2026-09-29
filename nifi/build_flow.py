@@ -365,8 +365,9 @@ def build():
                              "type": "org.apache.nifi.elasticsearch.ElasticSearchClientServiceImpl",
                              "properties": {"HTTP Hosts": "http://elasticsearch:9200",
                                             "Authorization Scheme": "BASIC",
-                                            "Username": "elastic",
-                                            "Password": ENV["ELASTIC_PASSWORD"]}}})
+                                            # role ti_nifi_writer: index into ti-observables* only
+                                            "Username": "nifi_writer",
+                                            "Password": ENV["NIFI_ES_PASSWORD"]}}})
     mongo = post(f"/process-groups/{pg_id}/controller-services",
                  {"revision": {"version": 0},
                   "component": {"name": "mongodb-client",

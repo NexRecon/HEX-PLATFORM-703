@@ -135,7 +135,7 @@ class ElasticAnswers(unittest.TestCase):
     def answer(self, status, payload):
         resp = mock.Mock(status_code=status)
         resp.json.return_value = payload
-        es = Elastic("http://es.test:9200", "pw")
+        es = Elastic("http://es.test:9200", "ti_alerter", "pw")
         patch = mock.patch.object(es.session, "request", return_value=resp)
         patch.start()
         self.addCleanup(patch.stop)

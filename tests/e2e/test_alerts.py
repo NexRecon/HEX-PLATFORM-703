@@ -99,7 +99,8 @@ class Alerts(unittest.TestCase):
         # the pass the alerter service runs every minute, run here and now
         # (if the service got there first, these alerts already exist)
         cls.options = dict(watchlist=parse_watchlist(WATCHLIST), min_confidence=90)
-        cls.store, cls.elastic = Store(cls.db), Elastic(ES_URL, ES_AUTH[1])
+        cls.store, cls.elastic = Store(cls.db), Elastic(
+            ES_URL, "ti_alerter", os.environ["ALERTER_ES_PASSWORD"])
         run_pass(cls.store, cls.elastic, cls.minio, **cls.options)
 
         cls.expected = {

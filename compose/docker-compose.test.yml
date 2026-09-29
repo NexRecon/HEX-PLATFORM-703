@@ -39,7 +39,8 @@ services:
       - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD}
       - MONGO_URI=mongodb://${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}@mongodb:27017
       - MONGO_DB=${MONGO_DB}
-      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD}
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD}          # test setup and checks (admin)
+      - ALERTER_ES_PASSWORD=${ALERTER_ES_PASSWORD}    # the alerter's pass runs as ti_alerter
       - MISP_URL=https://misp-core
       - MISP_KEY=${MISP_ADMIN_KEY}
       - MISP_VERIFY_TLS=false

@@ -213,8 +213,8 @@ Each service gets its own account, with only what it uses.
 | Service | Today | Team |
 |---|---|---|
 | collectors | MinIO root, MongoDB root | one object-store key per collector, write-only under its own prefixes ([§7.2](#72-one-key-per-collector)) |
-| NiFi | MinIO root, `elastic`, MongoDB root | object store: read `raw-data/raw/`, write `dead-letter/` and `normalized-data/`. Elasticsearch: write to `ti-observables*`. MongoDB: write `ingest_events` |
-| alerter | `elastic`, MinIO root, MongoDB root | Elasticsearch: read `ti-observables*` and `ti-indicators*`, create in `ti-alerts*`. Object store: read `dead-letter/`. MongoDB: read `ingest_events` and `collector_runs`, read/write `alerter_state` |
+| NiFi | MinIO root, ~~`elastic`~~ `nifi_writer` (since 2026-09-29), MongoDB root | object store: read `raw-data/raw/`, write `dead-letter/` and `normalized-data/`. Elasticsearch: write to `ti-observables*`. MongoDB: write `ingest_events` |
+| alerter | ~~`elastic`~~ `ti_alerter` (since 2026-09-29), MinIO root, MongoDB root | Elasticsearch: read `ti-observables*` and `ti-indicators*`, create in `ti-alerts*`. Object store: read `dead-letter/`. MongoDB: read `ingest_events` and `collector_runs`, read/write `alerter_state` |
 | misp-publisher | MongoDB root, MISP admin key | MongoDB: read `ingest_events`, read/write `publisher_state`. MISP: a user that can add events but not publish them |
 | OpenCTI | `elastic`, MinIO root, the core's Redis | Elasticsearch: its own index prefix only; its own bucket and key; its own Redis user |
 | worker, connector-misp | OpenCTI admin token; the connector also has the MISP admin key | their own OpenCTI accounts; the connector's MISP key is read-only |
@@ -251,7 +251,8 @@ written into the compose file. Secrets also leak into places nobody looks:
   A vault server (OpenBao or Vault) is the next step if the platform grows past a few
   machines, or needs short-lived database credentials. For three machines, it is one
   more stateful service to keep alive.
-- **Health checks stop carrying passwords.** Writing `$$ELASTIC_PASSWORD` makes the
+- **Health checks stop carrying passwords.** *Done for Elasticsearch in the lab on
+  2026-09-29.* Writing `$$ELASTIC_PASSWORD` makes the
   shell inside the container expand the variable at run time, instead of Compose
   writing the value into the configuration. Better still, a `healthcheck` user with
   only the `monitor` privilege.
@@ -664,7 +665,7 @@ Each step ends with a check that shows it worked.
 | 0 | MinIO images from quay.io | done on 2026-09-21: digests identical; unit and end-to-end suites pass |
 | 1 | Remote repository and CI: unit tests, image builds, scans | a pull request shows green checks. *CI done on 2026-09-22 (`scripts/ci.ps1`, passing locally); the remote waits for D6* |
 | 2 | Upgrades ([§11](#11-upgrades-first)), in the lab | the end-to-end suite, the dashboards and the Wazuh scenarios pass after each one |
-| 3 | Service accounts ([§5](#5-roles-and-service-accounts)), secrets as files ([§6](#6-secrets)), rotation; still in the lab | every service works with its own account; nothing uses the admin accounts |
+| 3 | Service accounts ([§5](#5-roles-and-service-accounts)), secrets as files ([§6](#6-secrets)), rotation; still in the lab | every service works with its own account; nothing uses the admin accounts. *In progress: Elasticsearch done on 2026-09-29 for NiFi and the alerter; see "Service accounts in the lab" below* |
 | 4 | Gateway without MongoDB, one key per collector ([§7.1–7.2](#71-the-gateway-without-mongodb)) | a collector delivers a batch with only its key, and is refused when it tries to list, read or delete |
 | 5 | Servers: WireGuard, Caddy, Keycloak, SSO for each tool, MFA | a test user in each group sees exactly their row of the §5 table, and disabling the user closes everything |
 | 6 | Logs on ti-watch, and the new rules ([§8](#8-logs-and-monitoring-in-one-place)) | each new rule fires on a staged event |
@@ -673,6 +674,34 @@ Each step ends with a check that shows it worked.
 | 9 | Onboarding: accounts, VPN profiles, a one-page runbook | a new analyst gets from nothing to the dashboards with the runbook alone |
 
 Steps 1–4 need no servers, and change nothing for anyone but the lab.
+
+### Service accounts in the lab
+
+Done in parts, with the end-to-end suite after each.
+
+**Elasticsearch (2026-09-29).** `elasticsearch/setup.sh`, run by `es-setup` on every
+`up`, creates two roles and their users. Their passwords are new `.env` keys, and
+`install.ps1` now adds keys that `.env.example` gained to an existing `.env` without
+changing any value already there.
+
+| User | Role | Can |
+|---|---|---|
+| `nifi_writer` | `ti_nifi_writer` | index into `ti-observables*`; cluster `monitor` |
+| `ti_alerter` | `ti_alerter` | read `ti-indicators*`; create in `ti-alerts*`, never overwrite or delete |
+
+*Checked:* the end-to-end suite passes, with the alerter's pass in the test running as
+`ti_alerter`. Each account was also refused outside its role: `nifi_writer` cannot
+read `ti-observables` or `ti-alerts`, or delete the index; `ti_alerter` cannot
+overwrite or delete an alert, write `ti-observables`, or read an OpenCTI index (a
+wildcard over them returns nothing, a named one 403). The Elasticsearch health check
+now expands `$$ELASTIC_PASSWORD` inside the container, so the password is no longer
+in the container's configuration.
+
+**Still on admin accounts:** OpenCTI on `elastic` (it creates its own indices,
+templates and ILM policies, so it needs a larger role, tested on its own), every
+service on MinIO's root key and MongoDB's root user, and the MISP and OpenCTI admin
+keys. The admin tools (`seed_data.ps1`, `build_dashboard.ps1`, the tests' own setup)
+keep `elastic` on purpose.
 
 ## 13. Risks and open points
 

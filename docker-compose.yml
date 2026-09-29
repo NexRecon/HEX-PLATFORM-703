@@ -52,7 +52,9 @@ services:
     volumes:
       - es_data:/usr/share/elasticsearch/data
     healthcheck:
-      test: ["CMD-SHELL", "curl -s -u elastic:${ELASTIC_PASSWORD} http://localhost:9200/_cluster/health | grep -qE '\"status\":\"(green|yellow)\"'"]
+      # $$ leaves the expansion to the container's shell: with a single $, Compose
+      # writes the password into the container's configuration and every exec event
+      test: ["CMD-SHELL", "curl -s -u elastic:$$ELASTIC_PASSWORD http://localhost:9200/_cluster/health | grep -qE '\"status\":\"(green|yellow)\"'"]
       interval: 15s
       timeout: 10s
       retries: 20
@@ -60,7 +62,7 @@ services:
     networks: [backend]
     restart: unless-stopped
 
-  # one-shot: set kibana_system password so Kibana can authenticate
+  # one-shot: kibana_system's password, and the service accounts with their roles
   es-setup:
     image: curlimages/curl:8.10.1
     depends_on:
@@ -68,15 +70,11 @@ services:
     environment:
       - ELASTIC_PASSWORD=${ELASTIC_PASSWORD}
       - KIBANA_SYSTEM_PASSWORD=${KIBANA_SYSTEM_PASSWORD}
-    entrypoint: ["/bin/sh","-c"]
-    command:
-      - >
-        echo 'Setting kibana_system password...';
-        curl -sf -u "elastic:${ELASTIC_PASSWORD}"
-        -X POST "http://elasticsearch:9200/_security/user/kibana_system/_password"
-        -H "Content-Type: application/json"
-        -d "{\"password\":\"${KIBANA_SYSTEM_PASSWORD}\"}"
-        && echo ' OK';
+      - NIFI_ES_PASSWORD=${NIFI_ES_PASSWORD}
+      - ALERTER_ES_PASSWORD=${ALERTER_ES_PASSWORD}
+    volumes:
+      - ./elasticsearch/setup.sh:/setup.sh:ro
+    entrypoint: ["/bin/sh", "/setup.sh"]
     networks: [backend]
     restart: "no"
 
@@ -292,7 +290,8 @@ services:
     init: true                  # clean stop on SIGTERM; see collectors
     environment:
       - ES_URL=http://elasticsearch:9200
-      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD}
+      - ES_USER=ti_alerter                   # role ti_alerter: read ti-indicators, add ti-alerts
+      - ES_PASSWORD=${ALERTER_ES_PASSWORD}
       - MONGO_URI=mongodb://${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}@mongodb:27017
       - MONGO_DB=${MONGO_DB}
       - MINIO_ENDPOINT=minio:9000
