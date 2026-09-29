@@ -49,6 +49,7 @@ $Images = [ordered]@{
   "osint-misp-publisher" = "misp/Dockerfile.publisher"
   "osint-tor"            = "collectors/torbot/Dockerfile.tor"
   "osint-wazuh-agent"    = "wazuh/agent/Dockerfile"
+  "osint-egress"         = "egress/Dockerfile"
 }
 
 $script:failed = @()

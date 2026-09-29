@@ -19,6 +19,11 @@ networks:
   collection:            # collectors -> storage; no host route
     driver: bridge
     internal: true
+  egress_clients:        # collectors and alerter -> the egress proxy; no route of its own
+    driver: bridge
+    internal: true
+  egress_out:            # the egress proxy's route out; nothing else joins it
+    driver: bridge
 
 # ---------------- volumes ----------------
 volumes:
@@ -257,11 +262,15 @@ services:
       - COLLECTOR_TELEGRAM_CHANNELS=${COLLECTOR_TELEGRAM_CHANNELS:-}
       - COLLECTOR_TELEGRAM_KEEP_MESSAGE_TEXT=${COLLECTOR_TELEGRAM_KEEP_MESSAGE_TEXT:-false}
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      # the only way out is the egress proxy (--profile egress), and only to
+      # the hosts in egress/allowed-hosts.txt
+      - HTTPS_PROXY=http://egress:3128
+      - NO_PROXY=localhost,127.0.0.1,minio,mongodb,elasticsearch,nifi,misp-core
     mem_limit: 512m
     depends_on:
       minio: { condition: service_healthy }
       mongodb: { condition: service_healthy }
-    networks: [collection]
+    networks: [collection, egress_clients]
     restart: unless-stopped
 
   # Tor SOCKS proxy — only started with `--profile tor`; without it the torbot
@@ -278,10 +287,24 @@ services:
     networks: [collection]      # no published port, no host route
     restart: unless-stopped
 
+  # Egress proxy — only started with `--profile egress`. Without it nothing in
+  # the lab has a route out. With it, collectors and the alerter reach only the
+  # hosts in egress/allowed-hosts.txt (api.telegram.org), over HTTPS, and never
+  # an address inside the lab.
+  egress:
+    build:
+      context: .
+      dockerfile: egress/Dockerfile
+    image: osint-egress:latest
+    profiles: ["egress"]
+    mem_limit: 128m
+    networks: [egress_clients, egress_out]   # no published port
+    restart: unless-stopped
+
   # ======================= ALERTING =======================
   # Rules over what the pipeline stored (alerting/alerter.py), written to
-  # ti-alerts and shown on the Kibana "TI Lab · Alerts" dashboard. Phase 1
-  # keeps alerts inside the lab: nothing is emailed or posted.
+  # ti-alerts and shown on the Kibana "TI Lab · Alerts" dashboard. New alerts
+  # can also go to a Telegram chat (ALERT_TELEGRAM_*, through the egress proxy).
   alerter:
     build:
       context: .
@@ -302,10 +325,20 @@ services:
       # "A+B" = both names, "A,B" = either; see alerting/README.md
       - ALERT_WATCHLIST=${ALERT_WATCHLIST:-LAB-APT-01+LAB-MALWARE-Xeno}
       - ALERT_CRITICAL_MIN_CONFIDENCE=${ALERT_CRITICAL_MIN_CONFIDENCE:-90}
+      # --- Telegram delivery (off until ALERT_TELEGRAM_ENABLED=true) ---
+      - ALERT_TELEGRAM_ENABLED=${ALERT_TELEGRAM_ENABLED:-false}
+      - ALERT_TELEGRAM_CHAT_ID=${ALERT_TELEGRAM_CHAT_ID:-}
+      - ALERT_TELEGRAM_MIN_SEVERITY=${ALERT_TELEGRAM_MIN_SEVERITY:-high}
+      - ALERT_TELEGRAM_MAX_PER_PASS=${ALERT_TELEGRAM_MAX_PER_PASS:-10}
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      # the only way out is the egress proxy (--profile egress), and only to
+      # the hosts in egress/allowed-hosts.txt
+      - HTTPS_PROXY=http://egress:3128
+      - NO_PROXY=localhost,127.0.0.1,minio,mongodb,elasticsearch,nifi,misp-core
     mem_limit: 128m
     depends_on:
       elasticsearch: { condition: service_healthy }
       mongodb: { condition: service_healthy }
       minio: { condition: service_healthy }
-    networks: [backend]         # Elasticsearch, MongoDB and MinIO only; no route out
+    networks: [backend, egress_clients]   # storage, plus the egress proxy when it runs
     restart: unless-stopped

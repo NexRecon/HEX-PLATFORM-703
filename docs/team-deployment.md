@@ -306,6 +306,11 @@ collectors' own allowlist (`framework/safety.py`) stays as a second layer. The
 `collection` network stays internal, and the proxy is the only thing on it with a
 second network.
 
+*In the lab since 2026-09-29:* squid with `dst` ACLs (`egress/`, compose profile
+`egress`), allowing `api.telegram.org` only, for the Telegram collector and Telegram
+alert delivery. The lab's proxy logs to its container log; sending that to Wazuh is
+still open.
+
 ### 7.4 The gate for real data
 
 The NiFi lab-safety gate accepts only RFC 5737 addresses, `.example`/`.test` names

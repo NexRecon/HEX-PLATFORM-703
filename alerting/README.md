@@ -5,8 +5,30 @@
 **TI Lab · Alerts**:
 http://127.0.0.1:5601/app/dashboards#/view/ti-alerts-dashboard
 
-Phase 1 keeps alerts inside the lab. Nothing is emailed or posted:
-`.env.example` leaves SMTP and webhooks empty until Phase 2.
+New alerts can also be sent to a Telegram chat (below). Email, webhooks and
+Slack are not built.
+
+## Telegram delivery
+
+`alerting/notify.py` sends each alert the pass has just created, at or above
+`ALERT_TELEGRAM_MIN_SEVERITY` (default `high`), to `ALERT_TELEGRAM_CHAT_ID` with the
+Bot API's `sendMessage`. Every alert goes out once: a re-read that finds an alert
+already stored sends nothing. At most `ALERT_TELEGRAM_MAX_PER_PASS` messages go out
+per pass (default 10); the rest are counted in one closing line. If Telegram cannot
+be reached, the alert is still stored and the pass summary records the error under
+`errors.telegram`; that alert is not sent again later.
+
+The alerter has no route out of its own. It reaches `api.telegram.org` only through
+the egress proxy, so the proxy has to run:
+
+1. Create a bot with @BotFather, and put its token in `.env` as `TELEGRAM_BOT_TOKEN`
+   yourself (it is a secret; the collector uses the same bot).
+2. Add the bot to the team's group or channel, and put the chat's id in
+   `ALERT_TELEGRAM_CHAT_ID` (a group's id is negative).
+3. Set `ALERT_TELEGRAM_ENABLED=true`, then
+   `docker compose --profile egress up -d egress` and `docker compose up -d alerter`.
+
+The alerter's log shows `telegram=on` at start.
 
 ## Rules
 
@@ -87,5 +109,5 @@ docker logs osint-lab-alerter-1       # every new alert is logged as a WARNING l
 
 ## Not in Phase 1
 
-- **Delivery:** email, webhooks, Telegram and Slack.
+- **Delivery:** email, webhooks and Slack. (Telegram is built; see above.)
 - **Workflow:** acknowledging or closing an alert. Every alert is `open`.

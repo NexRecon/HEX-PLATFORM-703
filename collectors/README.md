@@ -46,11 +46,34 @@ That matches the Phase 1 rules, and it is the strongest guard here because it
 does not depend on collector code. An enabled source currently records a
 `failed` run with the resolution error in `source_errors`.
 
-Giving collection a way out is a Phase 2 decision. One way that keeps the other
-guards intact is an egress proxy behind its own compose profile, like `tor`. The
-proxy would also have to enforce the host allowlist and refuse private
-addresses, because name resolution would then happen on its side and not in the
-collector.
+**The egress proxy (since 2026-09-29).** `egress` (squid, `egress/`) runs only
+with `--profile egress`. It is the only container with a route out, and it allows
+`CONNECT` on port 443 to the hosts in `egress/allowed-hosts.txt`, which today is
+`api.telegram.org` alone. It refuses an address inside the lab after resolving the
+name, because resolution happens on its side now. The collectors reach it through
+`HTTPS_PROXY`, on the internal `egress_clients` network, and the allowlist in
+`framework/safety.py` stays as a second layer. Every request, allowed or refused, is
+in the proxy's log (`docker logs osint-lab-egress-1`).
+
+Checked on 2026-09-29 from the collectors container: `api.telegram.org` with a
+dummy token got Telegram's own `401 Unauthorized`; `example.com`, plain `http://`
+and `minio:9000` were refused by the proxy; with the proxy bypassed there was no
+route at all.
+
+**Turning Telegram collection on:**
+1. Create a bot with @BotFather, and put its token in `.env` as `TELEGRAM_BOT_TOKEN`
+   yourself (it is a secret).
+2. Add the bot to each channel as an administrator (a bot sees channel posts only as
+   an admin). In a group, either make it an admin or turn its privacy mode off with
+   @BotFather's `/setprivacy`; otherwise it sees only commands addressed to it.
+3. `COLLECTOR_TELEGRAM_CHANNELS=` the channels' usernames or ids, and
+   `COLLECTOR_TELEGRAM_ENABLED=true`.
+4. `docker compose --profile egress up -d egress`, then `docker compose up -d collectors`.
+
+A bot receives only messages posted after it joined, and the Bot API keeps them for
+about 24 hours, so the collector's interval (300 s by default) must stay well below
+that. One bot cannot use `getUpdates` in two places, so if the same token also
+serves a webhook elsewhere, collection stops.
 
 ## Content and indicators are separate records
 

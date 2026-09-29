@@ -7,6 +7,7 @@ from bson import ObjectId
 
 from alerting.alerter import (Elastic, Store, dead_letter_alert, ioc_alerts, parse_watchlist,
                               run_alert, run_pass)
+from alerting.notify import NotifyError, TelegramNotifier, from_env
 from tests.fakes import FakeCollection, FakeMinio, stored_event
 
 NOW = datetime(2026, 9, 21, 12, 0, tzinfo=timezone.utc)
@@ -216,6 +217,80 @@ class Passes(unittest.TestCase):
         runs = [{"_id": ObjectId.from_datetime(NOW - timedelta(minutes=2)), "collector": "rss",
                  "status": "failed", "error": "2 source(s) failed"}]
         self.assertEqual(run(store(runs=runs), FakeElastic())["created"], {"collector-failure": 1})
+
+
+
+# ------------------------------------------------------------------ Telegram
+
+class FakeTelegram:
+    """Answers sendMessage like the Bot API; `fail` makes every call refused."""
+
+    def __init__(self, fail=None):
+        self.sent, self.fail = [], fail
+
+    def post(self, url, json=None, timeout=None):
+        if self.fail == "down":
+            raise __import__("requests").ConnectionError(f"cannot reach {url}")
+        self.sent.append(json)
+        ok = self.fail is None
+        return mock.Mock(status_code=200 if ok else 401, content=b"{}",
+                         json=lambda: {"ok": ok, "description": "" if ok else "Unauthorized"})
+
+
+def alert(severity, n=0):
+    return {"alert_id": f"a-{severity}-{n}", "rule": "critical-ioc", "severity": severity,
+            "message": f"indicator {n}", "source": "lab-rss-mock"}
+
+
+class Telegram(unittest.TestCase):
+    TOKEN = "123456:SECRET-token"
+
+    def notifier(self, fail=None, **kw):
+        tg = FakeTelegram(fail)
+        return TelegramNotifier(self.TOKEN, "-100200", session=tg, **kw), tg
+
+    def test_only_alerts_at_or_above_the_threshold_are_sent(self):
+        n, tg = self.notifier(min_severity="high")
+        self.assertEqual(n.send([alert("low"), alert("medium"), alert("high"), alert("critical")]), 2)
+        self.assertEqual([m["text"].split("]")[0] for m in tg.sent], ["[HIGH", "[CRITICAL"])
+        self.assertEqual({m["chat_id"] for m in tg.sent}, {"-100200"})
+
+    def test_a_burst_is_capped_with_a_summary_line(self):
+        n, tg = self.notifier(max_per_pass=3)
+        n.send([alert("critical", i) for i in range(8)])
+        self.assertEqual(len(tg.sent), 4)
+        self.assertIn("+5 more alert(s)", tg.sent[-1]["text"])
+
+    def test_the_token_never_appears_in_an_error(self):
+        for fail in ("down", "refused"):
+            n, _ = self.notifier(fail)
+            with self.assertRaises(NotifyError) as ctx:
+                n.send([alert("critical")])
+            self.assertNotIn(self.TOKEN, str(ctx.exception))
+
+    def test_off_unless_enabled_and_complete(self):
+        self.assertIsNone(from_env({"TELEGRAM_BOT_TOKEN": self.TOKEN}))
+        with self.assertRaises(ValueError):
+            from_env({"ALERT_TELEGRAM_ENABLED": "true", "TELEGRAM_BOT_TOKEN": self.TOKEN})
+        self.assertIsInstance(from_env({"ALERT_TELEGRAM_ENABLED": "true",
+                                        "TELEGRAM_BOT_TOKEN": self.TOKEN,
+                                        "ALERT_TELEGRAM_CHAT_ID": "-100200"}), TelegramNotifier)
+
+    def test_a_pass_sends_each_new_alert_once(self):
+        s, es = store([event(severity="critical", confidence=99)]), FakeElastic()
+        n, tg = self.notifier()
+        opts = dict(watchlist=WATCH, min_confidence=90, notifier=n)
+        self.assertEqual(run_pass(s, es, FakeMinio(), now=NOW, **opts)["notified"], 1)
+        run_pass(s, es, FakeMinio(), now=NOW + timedelta(minutes=1), **opts)
+        self.assertEqual(len(tg.sent), 1)
+
+    def test_telegram_down_does_not_lose_the_alert(self):
+        s, es = store([event(severity="critical", confidence=99)]), FakeElastic()
+        n, _ = self.notifier("down")
+        summary = run_pass(s, es, FakeMinio(), now=NOW, watchlist=WATCH, min_confidence=90,
+                           notifier=n)
+        self.assertEqual((summary["created"], len(es.alerts)), ({"critical-ioc": 1}, 1))
+        self.assertIn("telegram", summary["errors"])
 
 
 if __name__ == "__main__":

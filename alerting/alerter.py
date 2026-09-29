@@ -3,9 +3,10 @@
   python -m alerting.alerter            # a pass every ALERT_INTERVAL_SECONDS
   python -m alerting.alerter --once     # one pass, then exit
 
-Phase 1 keeps alerts inside the lab: they are stored in `ti-alerts` and shown
-on the Kibana "TI Lab · Alerts" dashboard. Nothing is emailed or posted -
-.env.example leaves SMTP and webhooks empty until Phase 2.
+Alerts are stored in `ti-alerts` and shown on the Kibana "TI Lab · Alerts"
+dashboard. With ALERT_TELEGRAM_ENABLED, new alerts at or above
+ALERT_TELEGRAM_MIN_SEVERITY are also sent to a Telegram chat (alerting/notify.py).
+Email, webhooks and Slack are not built.
 
 Rules
 -----
@@ -39,6 +40,8 @@ from minio import Minio
 from minio.error import S3Error
 from pymongo import MongoClient
 from pymongo.errors import PyMongoError
+
+from alerting import notify as notify_mod
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s [%(levelname)s] %(message)s")
@@ -287,16 +290,18 @@ class Elastic:
 # ------------------------------------------------------------------- pass
 
 def run_pass(store, es, minio, *, watchlist, min_confidence, backfill_hours=1, batch=2000,
-             now=None):
+             now=None, notifier=None):
     """One pass over the three sources. Returns the summary also kept in alerter_state."""
     now = now or datetime.now(timezone.utc)
     created_at = now.isoformat()
     first_run = ObjectId.from_datetime(now - timedelta(hours=backfill_hours))
     summary = {"at": created_at, "created": {}, "duplicates": 0, "rejected": 0,
                "rejects": [], "errors": {}}
+    new_alerts = []
 
     def write(alerts):
         created, duplicates, rejected = es.create(alerts)
+        new_alerts.extend(created)
         for a in created:
             summary["created"][a["rule"]] = summary["created"].get(a["rule"], 0) + 1
             log.warning("ALERT %-17s %-8s %s", a["rule"], a["severity"], a["message"])
@@ -352,6 +357,12 @@ def run_pass(store, es, minio, *, watchlist, min_confidence, backfill_hours=1, b
         # MinIO being down surfaces as urllib3's own errors, not OSError
         summary["errors"]["dead_letters"] = str(e)
 
+    if notifier and new_alerts:
+        try:
+            summary["notified"] = notifier.send(new_alerts)
+        except notify_mod.NotifyError as e:
+            summary["errors"]["telegram"] = str(e)
+
     store.record(summary)
     return summary
 
@@ -373,8 +384,10 @@ def main(argv=None):
                    min_confidence=int(env.get("ALERT_CRITICAL_MIN_CONFIDENCE", "90")),
                    backfill_hours=float(env.get("ALERT_BACKFILL_HOURS", "1")),
                    batch=int(env.get("ALERT_BATCH", "2000")))
+    options["notifier"] = notify_mod.from_env(env)
     interval = int(env.get("ALERT_INTERVAL_SECONDS", "60"))
-    log.info("watchlist=%s min_confidence=%d", options["watchlist"], options["min_confidence"])
+    log.info("watchlist=%s min_confidence=%d telegram=%s", options["watchlist"],
+             options["min_confidence"], "on" if options["notifier"] else "off")
 
     while True:
         try:
