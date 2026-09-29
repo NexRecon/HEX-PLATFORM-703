@@ -3,11 +3,13 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+import requests
 from bson import ObjectId
 
 from alerting.alerter import (Elastic, Store, dead_letter_alert, ioc_alerts, parse_watchlist,
                               run_alert, run_pass)
-from alerting.notify import NotifyError, TelegramNotifier, from_env
+from alerting.notify import (EmailNotifier, NotifyError, SlackNotifier, TelegramNotifier,
+                             from_env)
 from tests.fakes import FakeCollection, FakeMinio, stored_event
 
 NOW = datetime(2026, 9, 21, 12, 0, tzinfo=timezone.utc)
@@ -220,21 +222,53 @@ class Passes(unittest.TestCase):
 
 
 
-# ------------------------------------------------------------------ Telegram
+# ------------------------------------------------------------------ delivery
 
-class FakeTelegram:
-    """Answers sendMessage like the Bot API; `fail` makes every call refused."""
+class FakeHttp:
+    """Answers like the Bot API / a Slack webhook; `fail` makes every call fail."""
 
     def __init__(self, fail=None):
-        self.sent, self.fail = [], fail
+        self.sent, self.urls, self.fail = [], [], fail
 
     def post(self, url, json=None, timeout=None):
         if self.fail == "down":
-            raise __import__("requests").ConnectionError(f"cannot reach {url}")
+            raise requests.ConnectionError(f"cannot reach {url}")
         self.sent.append(json)
+        self.urls.append(url)
         ok = self.fail is None
-        return mock.Mock(status_code=200 if ok else 401, content=b"{}",
+        return mock.Mock(status_code=200 if ok else 403, content=b"{}",
+                         text="ok" if ok else "invalid_token",
                          json=lambda: {"ok": ok, "description": "" if ok else "Unauthorized"})
+
+
+class FakeSMTP:
+    """Records what an smtplib.SMTP would have done; `fail` raises on connect."""
+    fail, sessions = None, []
+
+    def __init__(self, host, port, timeout=None, context=None):
+        if FakeSMTP.fail:
+            raise OSError(f"egress proxy refused {host}:{port}: HTTP/1.1 403 Forbidden")
+        self.calls = [("connect", host, port)]
+        FakeSMTP.sessions.append(self)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.calls.append(("quit",))
+
+    def starttls(self, context=None):
+        self.calls.append(("starttls",))
+
+    def login(self, user, password):
+        self.calls.append(("login", user))
+
+    def send_message(self, msg):
+        self.calls.append(("send", msg["Subject"], msg["To"], msg.get_content()))
+
+
+class FakeSMTPS(FakeSMTP):
+    pass
 
 
 def alert(severity, n=0):
@@ -242,24 +276,27 @@ def alert(severity, n=0):
             "message": f"indicator {n}", "source": "lab-rss-mock"}
 
 
+ALL = [alert("low"), alert("medium"), alert("high"), alert("critical")]
+
+
 class Telegram(unittest.TestCase):
     TOKEN = "123456:SECRET-token"
 
     def notifier(self, fail=None, **kw):
-        tg = FakeTelegram(fail)
-        return TelegramNotifier(self.TOKEN, "-100200", session=tg, **kw), tg
+        http = FakeHttp(fail)
+        return TelegramNotifier(self.TOKEN, "-100200", session=http, **kw), http
 
-    def test_only_alerts_at_or_above_the_threshold_are_sent(self):
-        n, tg = self.notifier(min_severity="high")
-        self.assertEqual(n.send([alert("low"), alert("medium"), alert("high"), alert("critical")]), 2)
-        self.assertEqual([m["text"].split("]")[0] for m in tg.sent], ["[HIGH", "[CRITICAL"])
-        self.assertEqual({m["chat_id"] for m in tg.sent}, {"-100200"})
+    def test_one_message_per_alert_at_or_above_the_threshold(self):
+        n, http = self.notifier(min_severity="high")
+        self.assertEqual(n.send(ALL), 2)
+        self.assertEqual([m["text"].split("]")[0] for m in http.sent], ["[HIGH", "[CRITICAL"])
+        self.assertEqual({m["chat_id"] for m in http.sent}, {"-100200"})
 
     def test_a_burst_is_capped_with_a_summary_line(self):
-        n, tg = self.notifier(max_per_pass=3)
+        n, http = self.notifier(max_per_pass=3)
         n.send([alert("critical", i) for i in range(8)])
-        self.assertEqual(len(tg.sent), 4)
-        self.assertIn("+5 more alert(s)", tg.sent[-1]["text"])
+        self.assertEqual(len(http.sent), 4)
+        self.assertIn("+5 more alert(s)", http.sent[-1]["text"])
 
     def test_the_token_never_appears_in_an_error(self):
         for fail in ("down", "refused"):
@@ -268,30 +305,99 @@ class Telegram(unittest.TestCase):
                 n.send([alert("critical")])
             self.assertNotIn(self.TOKEN, str(ctx.exception))
 
+
+class Slack(unittest.TestCase):
+    URL = "https://hooks.slack.com/services/T000/B000/SECRETpart"
+
+    def test_one_message_per_pass(self):
+        http = FakeHttp()
+        self.assertEqual(SlackNotifier(self.URL, session=http, min_severity="medium").send(ALL), 3)
+        self.assertEqual((len(http.sent), http.urls), (1, [self.URL]))
+        self.assertIn("[CRITICAL]", http.sent[0]["text"])
+        self.assertNotIn("[LOW]", http.sent[0]["text"])
+
+    def test_nothing_qualifying_sends_nothing(self):
+        http = FakeHttp()
+        self.assertEqual(SlackNotifier(self.URL, session=http).send([alert("low")]), 0)
+        self.assertEqual(http.sent, [])
+
+    def test_the_webhook_url_never_appears_in_an_error(self):
+        with self.assertRaises(NotifyError) as ctx:
+            SlackNotifier(self.URL, session=FakeHttp("down")).send([alert("critical")])
+        self.assertNotIn("SECRETpart", str(ctx.exception))
+
+
+class Email(unittest.TestCase):
+
+    def setUp(self):
+        FakeSMTP.fail, FakeSMTP.sessions = None, []
+
+    def notifier(self, port=587):
+        return EmailNotifier("smtp.lab.example", port, "ti-lab@lab.example",
+                             ["soc@lab.example", "lead@lab.example"], user="ti-lab@lab.example",
+                             password="SMTP-SECRET", smtp_classes=(FakeSMTP, FakeSMTPS))
+
+    def test_a_digest_over_starttls(self):
+        self.assertEqual(self.notifier().send(ALL), 2)
+        (session,) = FakeSMTP.sessions
+        self.assertEqual([c[0] for c in session.calls],
+                         ["connect", "starttls", "login", "send", "quit"])
+        _, subject, to, body = session.calls[3]
+        self.assertEqual(subject, "[TI Lab] 2 new alert(s), highest CRITICAL")
+        self.assertEqual(to, "soc@lab.example, lead@lab.example")
+        self.assertIn("[HIGH]", body)
+
+    def test_port_465_is_implicit_tls(self):
+        self.notifier(port=465).send([alert("critical")])
+        (session,) = FakeSMTP.sessions
+        self.assertIsInstance(session, FakeSMTPS)
+        self.assertNotIn(("starttls",), session.calls)
+
+    def test_the_password_never_appears_in_an_error(self):
+        FakeSMTP.fail = True
+        with self.assertRaises(NotifyError) as ctx:
+            self.notifier().send([alert("critical")])
+        self.assertIn("refused", str(ctx.exception))
+        self.assertNotIn("SMTP-SECRET", str(ctx.exception))
+
+
+class Channels(unittest.TestCase):
+    TOKEN = Telegram.TOKEN
+
     def test_off_unless_enabled_and_complete(self):
-        self.assertIsNone(from_env({"TELEGRAM_BOT_TOKEN": self.TOKEN}))
-        with self.assertRaises(ValueError):
-            from_env({"ALERT_TELEGRAM_ENABLED": "true", "TELEGRAM_BOT_TOKEN": self.TOKEN})
-        self.assertIsInstance(from_env({"ALERT_TELEGRAM_ENABLED": "true",
-                                        "TELEGRAM_BOT_TOKEN": self.TOKEN,
-                                        "ALERT_TELEGRAM_CHAT_ID": "-100200"}), TelegramNotifier)
+        self.assertEqual(from_env({"TELEGRAM_BOT_TOKEN": self.TOKEN,
+                                   "SLACK_WEBHOOK_URL": Slack.URL, "SMTP_HOST": "smtp"}), [])
+        for incomplete in ({"ALERT_TELEGRAM_ENABLED": "true", "TELEGRAM_BOT_TOKEN": self.TOKEN},
+                           {"ALERT_SLACK_ENABLED": "true", "SLACK_WEBHOOK_URL": "http://plain"},
+                           {"ALERT_EMAIL_ENABLED": "true", "SMTP_HOST": "smtp"}):
+            with self.assertRaises(ValueError):
+                from_env(incomplete)
+        channels = from_env({"ALERT_TELEGRAM_ENABLED": "true", "TELEGRAM_BOT_TOKEN": self.TOKEN,
+                             "ALERT_TELEGRAM_CHAT_ID": "-100200",
+                             "ALERT_SLACK_ENABLED": "true", "SLACK_WEBHOOK_URL": Slack.URL,
+                             "ALERT_EMAIL_ENABLED": "true", "SMTP_HOST": "smtp.lab.example",
+                             "ALERT_EMAIL_FROM": "a@lab.example", "ALERT_EMAIL_TO": "b@lab.example"})
+        self.assertEqual([n.channel for n in channels], ["telegram", "slack", "email"])
 
-    def test_a_pass_sends_each_new_alert_once(self):
+    def test_a_pass_delivers_each_new_alert_once(self):
         s, es = store([event(severity="critical", confidence=99)]), FakeElastic()
-        n, tg = self.notifier()
-        opts = dict(watchlist=WATCH, min_confidence=90, notifier=n)
-        self.assertEqual(run_pass(s, es, FakeMinio(), now=NOW, **opts)["notified"], 1)
+        tg, sl = FakeHttp(), FakeHttp()
+        opts = dict(watchlist=WATCH, min_confidence=90, notifiers=[
+            TelegramNotifier(self.TOKEN, "-1", session=tg), SlackNotifier(Slack.URL, session=sl)])
+        first = run_pass(s, es, FakeMinio(), now=NOW, **opts)
+        self.assertEqual(first["notified"], {"telegram": 1, "slack": 1})
         run_pass(s, es, FakeMinio(), now=NOW + timedelta(minutes=1), **opts)
-        self.assertEqual(len(tg.sent), 1)
+        self.assertEqual((len(tg.sent), len(sl.sent)), (1, 1))
 
-    def test_telegram_down_does_not_lose_the_alert(self):
+    def test_one_channel_down_neither_loses_the_alert_nor_stops_the_others(self):
         s, es = store([event(severity="critical", confidence=99)]), FakeElastic()
-        n, _ = self.notifier("down")
+        sl = FakeHttp()
         summary = run_pass(s, es, FakeMinio(), now=NOW, watchlist=WATCH, min_confidence=90,
-                           notifier=n)
+                           notifiers=[TelegramNotifier(self.TOKEN, "-1", session=FakeHttp("down")),
+                                      SlackNotifier(Slack.URL, session=sl)])
         self.assertEqual((summary["created"], len(es.alerts)), ({"critical-ioc": 1}, 1))
         self.assertIn("telegram", summary["errors"])
-
+        self.assertEqual((summary["notified"], len(sl.sent)), ({"slack": 1}, 1))
 
 if __name__ == "__main__":
     unittest.main()

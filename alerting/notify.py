@@ -1,86 +1,273 @@
-"""Alert delivery to a Telegram chat through the Bot API (sendMessage).
+"""Alert delivery: Telegram, Slack and email.
 
-Only alerts the pass has just created are sent, so each alert goes out once; a
-re-read that finds an alert already stored sends nothing. Delivery never holds
-back storage: a failed send is reported in the pass summary, and the alert stays
-in ti-alerts either way.
+Only alerts the pass has just created are delivered, so each alert goes out once;
+a re-read that finds an alert already stored sends nothing. Delivery never holds
+back storage: a failed send is reported in the pass summary under its channel,
+and the alert stays in ti-alerts either way.
 
-The container has no route out of its own. Requests reach api.telegram.org only
-through the egress proxy (HTTPS_PROXY), which allows that host and nothing else.
+The alerter has no route out of its own. Every channel goes through the egress
+proxy (HTTPS_PROXY), which allows only the hosts in egress/allowed-hosts.txt:
+Telegram and Slack over HTTPS, and email as SMTP inside a CONNECT tunnel.
+
+  Telegram  one message per alert            (Bot API sendMessage)
+  Slack     one message per pass             (incoming webhook)
+  email     one message per pass, a digest   (SMTP with STARTTLS, or SMTPS on 465)
 """
+import base64
 import logging
+import os
+import smtplib
+import socket
+import ssl
+from email.message import EmailMessage
+from urllib.parse import urlparse
 
 import requests
 
 log = logging.getLogger("alerting.notify")
 
 SEVERITY_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
-SEND_URL = "https://api.telegram.org/bot{token}/sendMessage"
-MAX_TEXT = 4000          # Telegram refuses more than 4096 characters
+DASHBOARD = 'the Kibana "TI Lab · Alerts" dashboard'
 
 
 class NotifyError(Exception):
-    """The chat could not be reached this pass."""
+    """The channel could not be reached this pass."""
 
 
-class TelegramNotifier:
-    def __init__(self, token, chat_id, *, min_severity="high", max_per_pass=10,
-                 session=None, timeout=15):
+def _on(env, key):
+    return str(env.get(key, "false")).lower() in ("1", "true", "yes", "on")
+
+
+def _mask(text, *secrets):
+    text = str(text)
+    for s in secrets:
+        if s:
+            text = text.replace(s, "[REDACTED]")
+    return text
+
+
+def format_alert(alert):
+    lines = [f"[{str(alert.get('severity', '')).upper()}] {alert.get('rule')}",
+             str(alert.get("message", ""))]
+    if alert.get("source"):
+        lines.append(f"source: {alert['source']}")
+    lines.append(f"alert: {alert.get('alert_id')}")
+    return "\n".join(lines)
+
+
+class Notifier:
+    """What every channel shares: which alerts qualify, and the per-pass cap."""
+    channel = "notifier"
+
+    def __init__(self, *, min_severity="high", max_per_pass=10):
         if min_severity not in SEVERITY_RANK:
-            raise ValueError(f"min_severity must be one of {', '.join(SEVERITY_RANK)}")
-        self.token, self.chat_id = token, str(chat_id)
+            raise ValueError(f"{self.channel}: min_severity must be one of {', '.join(SEVERITY_RANK)}")
         self.min_rank = SEVERITY_RANK[min_severity]
         self.max_per_pass = max_per_pass
-        self.session = session or requests.Session()
-        self.timeout = timeout
 
     def select(self, alerts):
         return [a for a in alerts if SEVERITY_RANK.get(a.get("severity"), 0) >= self.min_rank]
 
-    @staticmethod
-    def format(alert):
-        lines = [f"[{str(alert.get('severity', '')).upper()}] {alert.get('rule')}",
-                 str(alert.get("message", ""))]
-        if alert.get("source"):
-            lines.append(f"source: {alert['source']}")
-        lines.append(f"alert: {alert.get('alert_id')}")
-        return "\n".join(lines)[:MAX_TEXT]
-
-    def messages(self, alerts):
+    def blocks(self, alerts):
+        """(texts for the alerts within the cap, how many were left out)."""
         chosen = self.select(alerts)
-        texts = [self.format(a) for a in chosen[:self.max_per_pass]]
-        if len(chosen) > self.max_per_pass:
-            texts.append(f"+{len(chosen) - self.max_per_pass} more alert(s) this pass "
-                         "- see the Kibana \"TI Lab · Alerts\" dashboard")
-        return texts
+        return [format_alert(a) for a in chosen[:self.max_per_pass]], max(0, len(chosen) - self.max_per_pass)
 
     def send(self, alerts):
-        """Send what qualifies; returns how many messages Telegram accepted."""
-        sent = 0
-        for text in self.messages(alerts):
-            try:
-                resp = self.session.post(SEND_URL.format(token=self.token), timeout=self.timeout,
-                                         json={"chat_id": self.chat_id, "text": text,
-                                               "disable_web_page_preview": True})
-                body = resp.json() if resp.content else {}
-            except (requests.RequestException, ValueError) as e:
-                # the token is part of the URL, and requests quotes the URL in its errors
-                raise NotifyError(str(e).replace(self.token, "[REDACTED_TOKEN]")) from None
-            if resp.status_code != 200 or not body.get("ok"):
-                raise NotifyError(f"sendMessage: HTTP {resp.status_code}: "
-                                  f"{body.get('description', '')}".replace(self.token, "[REDACTED_TOKEN]"))
-            sent += 1
-        return sent
+        """Deliver what qualifies; returns how many alerts were delivered."""
+        raise NotImplementedError
 
+
+# ------------------------------------------------------------------ Telegram
+
+class TelegramNotifier(Notifier):
+    channel = "telegram"
+    URL = "https://api.telegram.org/bot{token}/sendMessage"
+    MAX_TEXT = 4000          # Telegram refuses more than 4096 characters
+
+    def __init__(self, token, chat_id, *, session=None, timeout=15, **kw):
+        super().__init__(**kw)
+        self.token, self.chat_id = token, str(chat_id)
+        self.session = session or requests.Session()
+        self.timeout = timeout
+
+    def _post(self, text):
+        try:
+            resp = self.session.post(self.URL.format(token=self.token), timeout=self.timeout,
+                                     json={"chat_id": self.chat_id, "text": text[:self.MAX_TEXT],
+                                           "disable_web_page_preview": True})
+            body = resp.json() if resp.content else {}
+        except (requests.RequestException, ValueError) as e:
+            # the token is part of the URL, and requests quotes the URL in its errors
+            raise NotifyError(_mask(e, self.token)) from None
+        if resp.status_code != 200 or not body.get("ok"):
+            raise NotifyError(_mask(f"sendMessage: HTTP {resp.status_code}: "
+                                    f"{body.get('description', '')}", self.token))
+
+    def send(self, alerts):
+        texts, more = self.blocks(alerts)
+        for text in texts:
+            self._post(text)
+        if more:
+            self._post(f"+{more} more alert(s) this pass - see {DASHBOARD}")
+        return len(texts)
+
+
+# ------------------------------------------------------------------ Slack
+
+class SlackNotifier(Notifier):
+    channel = "slack"
+
+    def __init__(self, webhook_url, *, session=None, timeout=15, **kw):
+        super().__init__(**kw)
+        self.url = webhook_url
+        self.session = session or requests.Session()
+        self.timeout = timeout
+
+    def send(self, alerts):
+        texts, more = self.blocks(alerts)
+        if not texts:
+            return 0
+        body = "\n\n".join(texts)
+        if more:
+            body += f"\n\n+{more} more alert(s) this pass - see {DASHBOARD}"
+        try:
+            resp = self.session.post(self.url, json={"text": body}, timeout=self.timeout)
+        except requests.RequestException as e:
+            # the webhook URL is the secret
+            raise NotifyError(_mask(e, self.url)) from None
+        if resp.status_code != 200:
+            raise NotifyError(f"Slack webhook: HTTP {resp.status_code}: {resp.text[:200]}")
+        return len(texts)
+
+
+# ------------------------------------------------------------------ email
+
+def tunnel(host, port, proxy_url, timeout):
+    """A socket to host:port through an HTTP proxy's CONNECT, or direct with no proxy."""
+    if not proxy_url:
+        return socket.create_connection((host, port), timeout)
+    proxy = urlparse(proxy_url)
+    sock = socket.create_connection((proxy.hostname, proxy.port or 3128), timeout)
+    request = f"CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n"
+    if proxy.username:
+        cred = base64.b64encode(f"{proxy.username}:{proxy.password or ''}".encode()).decode()
+        request += f"Proxy-Authorization: Basic {cred}\r\n"
+    sock.sendall((request + "\r\n").encode())
+    reply = b""
+    while b"\r\n\r\n" not in reply:
+        chunk = sock.recv(4096)
+        if not chunk:
+            break
+        reply += chunk
+    status = reply.split(b"\r\n", 1)[0].decode("latin-1", "replace")
+    if " 200" not in status:
+        sock.close()
+        raise OSError(f"egress proxy refused {host}:{port}: {status or 'no answer'}")
+    return sock
+
+
+class _TunnelSMTP(smtplib.SMTP):
+    proxy_url = None
+
+    def _get_socket(self, host, port, timeout):
+        return tunnel(host, port, self.proxy_url, timeout)
+
+
+class _TunnelSMTPS(smtplib.SMTP_SSL):
+    proxy_url = None
+
+    def _get_socket(self, host, port, timeout):
+        raw = tunnel(host, port, self.proxy_url, timeout)
+        return self.context.wrap_socket(raw, server_hostname=host)
+
+
+class EmailNotifier(Notifier):
+    channel = "email"
+
+    def __init__(self, host, port, sender, recipients, *, user=None, password=None,
+                 proxy_url=None, timeout=30, smtp_classes=None, **kw):
+        super().__init__(**kw)
+        self.host, self.port = host, int(port)
+        self.sender, self.recipients = sender, list(recipients)
+        self.user, self.password = user, password
+        self.proxy_url, self.timeout = proxy_url, timeout
+        self.smtp_classes = smtp_classes or (_TunnelSMTP, _TunnelSMTPS)
+
+    def message(self, alerts):
+        texts, more = self.blocks(alerts)
+        if not texts:
+            return None, 0
+        chosen = self.select(alerts)
+        top = max(chosen, key=lambda a: SEVERITY_RANK.get(a.get("severity"), 0))
+        msg = EmailMessage()
+        msg["Subject"] = (f"[TI Lab] {len(chosen)} new alert(s), "
+                          f"highest {str(top.get('severity')).upper()}")
+        msg["From"], msg["To"] = self.sender, ", ".join(self.recipients)
+        body = "\n\n".join(texts)
+        if more:
+            body += f"\n\n+{more} more alert(s) this pass - see {DASHBOARD}"
+        msg.set_content(body)
+        return msg, len(texts)
+
+    def send(self, alerts):
+        msg, count = self.message(alerts)
+        if msg is None:
+            return 0
+        plain, implicit_tls = self.smtp_classes
+        cls = implicit_tls if self.port == 465 else plain
+        cls.proxy_url = self.proxy_url
+        context = ssl.create_default_context()
+        try:
+            if cls is implicit_tls:
+                smtp = cls(self.host, self.port, timeout=self.timeout, context=context)
+            else:
+                smtp = cls(self.host, self.port, timeout=self.timeout)
+            with smtp:
+                if cls is plain:
+                    smtp.starttls(context=context)      # never send the password in clear
+                if self.user:
+                    smtp.login(self.user, self.password or "")
+                smtp.send_message(msg)
+        except (smtplib.SMTPException, OSError) as e:
+            raise NotifyError(_mask(f"SMTP {self.host}:{self.port}: {e}", self.password)) from None
+        return count
+
+
+# ------------------------------------------------------------------ config
 
 def from_env(env):
-    """A notifier when ALERT_TELEGRAM_ENABLED is on, else None."""
-    if str(env.get("ALERT_TELEGRAM_ENABLED", "false")).lower() not in ("1", "true", "yes", "on"):
-        return None
-    token = (env.get("TELEGRAM_BOT_TOKEN") or "").strip()
-    chat = (env.get("ALERT_TELEGRAM_CHAT_ID") or "").strip()
-    if not token or not chat:
-        raise ValueError("ALERT_TELEGRAM_ENABLED needs TELEGRAM_BOT_TOKEN and ALERT_TELEGRAM_CHAT_ID")
-    return TelegramNotifier(token, chat,
-                            min_severity=env.get("ALERT_TELEGRAM_MIN_SEVERITY", "high"),
-                            max_per_pass=int(env.get("ALERT_TELEGRAM_MAX_PER_PASS", "10")))
+    """The channels switched on in the environment; an incomplete one is an error."""
+    notifiers = []
+    cap = int(env.get("ALERT_NOTIFY_MAX_PER_PASS", "10"))
+
+    if _on(env, "ALERT_TELEGRAM_ENABLED"):
+        token = (env.get("TELEGRAM_BOT_TOKEN") or "").strip()
+        chat = (env.get("ALERT_TELEGRAM_CHAT_ID") or "").strip()
+        if not token or not chat:
+            raise ValueError("ALERT_TELEGRAM_ENABLED needs TELEGRAM_BOT_TOKEN and ALERT_TELEGRAM_CHAT_ID")
+        notifiers.append(TelegramNotifier(
+            token, chat, max_per_pass=cap,
+            min_severity=env.get("ALERT_TELEGRAM_MIN_SEVERITY", "high")))
+
+    if _on(env, "ALERT_SLACK_ENABLED"):
+        url = (env.get("SLACK_WEBHOOK_URL") or "").strip()
+        if not url.startswith("https://"):
+            raise ValueError("ALERT_SLACK_ENABLED needs an https:// SLACK_WEBHOOK_URL")
+        notifiers.append(SlackNotifier(
+            url, max_per_pass=cap, min_severity=env.get("ALERT_SLACK_MIN_SEVERITY", "high")))
+
+    if _on(env, "ALERT_EMAIL_ENABLED"):
+        host = (env.get("SMTP_HOST") or "").strip()
+        sender = (env.get("ALERT_EMAIL_FROM") or env.get("SMTP_USER") or "").strip()
+        to = [a.strip() for a in (env.get("ALERT_EMAIL_TO") or "").split(",") if a.strip()]
+        if not host or not sender or not to:
+            raise ValueError("ALERT_EMAIL_ENABLED needs SMTP_HOST, ALERT_EMAIL_FROM and ALERT_EMAIL_TO")
+        notifiers.append(EmailNotifier(
+            host, env.get("SMTP_PORT") or 587, sender, to,
+            user=(env.get("SMTP_USER") or "").strip() or None,
+            password=env.get("SMTP_PASSWORD") or None,
+            proxy_url=env.get("HTTPS_PROXY") or os.environ.get("HTTPS_PROXY"),
+            max_per_pass=cap, min_severity=env.get("ALERT_EMAIL_MIN_SEVERITY", "high")))
+
+    return notifiers

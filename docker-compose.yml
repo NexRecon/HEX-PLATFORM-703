@@ -289,14 +289,16 @@ services:
 
   # Egress proxy — only started with `--profile egress`. Without it nothing in
   # the lab has a route out. With it, collectors and the alerter reach only the
-  # hosts in egress/allowed-hosts.txt (api.telegram.org), over HTTPS, and never
-  # an address inside the lab.
+  # hosts in egress/allowed-hosts.txt (Telegram, Slack, your SMTP server), as
+  # HTTPS or SMTP-over-TLS tunnels, and never an address inside the lab.
   egress:
     build:
       context: .
       dockerfile: egress/Dockerfile
     image: osint-egress:latest
     profiles: ["egress"]
+    volumes:
+      - ./egress/allowed-hosts.txt:/etc/squid/allowed-hosts.txt:ro   # edit, then restart egress
     mem_limit: 128m
     networks: [egress_clients, egress_out]   # no published port
     restart: unless-stopped
@@ -325,12 +327,23 @@ services:
       # "A+B" = both names, "A,B" = either; see alerting/README.md
       - ALERT_WATCHLIST=${ALERT_WATCHLIST:-LAB-APT-01+LAB-MALWARE-Xeno}
       - ALERT_CRITICAL_MIN_CONFIDENCE=${ALERT_CRITICAL_MIN_CONFIDENCE:-90}
-      # --- Telegram delivery (off until ALERT_TELEGRAM_ENABLED=true) ---
+      # --- delivery: each channel is off until its ALERT_*_ENABLED=true ---
+      - ALERT_NOTIFY_MAX_PER_PASS=${ALERT_NOTIFY_MAX_PER_PASS:-10}
       - ALERT_TELEGRAM_ENABLED=${ALERT_TELEGRAM_ENABLED:-false}
       - ALERT_TELEGRAM_CHAT_ID=${ALERT_TELEGRAM_CHAT_ID:-}
       - ALERT_TELEGRAM_MIN_SEVERITY=${ALERT_TELEGRAM_MIN_SEVERITY:-high}
-      - ALERT_TELEGRAM_MAX_PER_PASS=${ALERT_TELEGRAM_MAX_PER_PASS:-10}
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - ALERT_SLACK_ENABLED=${ALERT_SLACK_ENABLED:-false}
+      - ALERT_SLACK_MIN_SEVERITY=${ALERT_SLACK_MIN_SEVERITY:-high}
+      - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL:-}
+      - ALERT_EMAIL_ENABLED=${ALERT_EMAIL_ENABLED:-false}
+      - ALERT_EMAIL_MIN_SEVERITY=${ALERT_EMAIL_MIN_SEVERITY:-high}
+      - ALERT_EMAIL_FROM=${ALERT_EMAIL_FROM:-}
+      - ALERT_EMAIL_TO=${ALERT_EMAIL_TO:-}
+      - SMTP_HOST=${SMTP_HOST:-}
+      - SMTP_PORT=${SMTP_PORT:-587}
+      - SMTP_USER=${SMTP_USER:-}
+      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
       # the only way out is the egress proxy (--profile egress), and only to
       # the hosts in egress/allowed-hosts.txt
       - HTTPS_PROXY=http://egress:3128

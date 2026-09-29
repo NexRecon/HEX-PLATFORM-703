@@ -5,30 +5,46 @@
 **TI Lab · Alerts**:
 http://127.0.0.1:5601/app/dashboards#/view/ti-alerts-dashboard
 
-New alerts can also be sent to a Telegram chat (below). Email, webhooks and
-Slack are not built.
+New alerts can also be delivered to Telegram, Slack and email (below).
 
-## Telegram delivery
+## Delivery
 
-`alerting/notify.py` sends each alert the pass has just created, at or above
-`ALERT_TELEGRAM_MIN_SEVERITY` (default `high`), to `ALERT_TELEGRAM_CHAT_ID` with the
-Bot API's `sendMessage`. Every alert goes out once: a re-read that finds an alert
-already stored sends nothing. At most `ALERT_TELEGRAM_MAX_PER_PASS` messages go out
-per pass (default 10); the rest are counted in one closing line. If Telegram cannot
-be reached, the alert is still stored and the pass summary records the error under
-`errors.telegram`; that alert is not sent again later.
+`alerting/notify.py` delivers each alert the pass has just created, so every alert
+goes out once: a re-read that finds an alert already stored sends nothing. Each
+channel has its own switch and severity threshold (default `high`).
 
-The alerter has no route out of its own. It reaches `api.telegram.org` only through
-the egress proxy, so the proxy has to run:
+| channel | what goes out | needs in `.env` | host for `egress/allowed-hosts.txt` |
+|---|---|---|---|
+| Telegram | one message per alert | `ALERT_TELEGRAM_ENABLED`, `TELEGRAM_BOT_TOKEN`, `ALERT_TELEGRAM_CHAT_ID` | `api.telegram.org` (listed) |
+| Slack | one message per pass | `ALERT_SLACK_ENABLED`, `SLACK_WEBHOOK_URL` | `hooks.slack.com` (listed) |
+| email | one digest per pass | `ALERT_EMAIL_ENABLED`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `ALERT_EMAIL_FROM`, `ALERT_EMAIL_TO` | your SMTP server: **add it** |
 
-1. Create a bot with @BotFather, and put its token in `.env` as `TELEGRAM_BOT_TOKEN`
-   yourself (it is a secret; the collector uses the same bot).
-2. Add the bot to the team's group or channel, and put the chat's id in
-   `ALERT_TELEGRAM_CHAT_ID` (a group's id is negative).
-3. Set `ALERT_TELEGRAM_ENABLED=true`, then
-   `docker compose --profile egress up -d egress` and `docker compose up -d alerter`.
+At most `ALERT_NOTIFY_MAX_PER_PASS` alerts (default 10) go to each channel per
+pass; the rest are counted in one closing line. Email uses STARTTLS on 587, or TLS
+on 465, never plain SMTP. A token, webhook URL or SMTP password never appears in
+an error.
 
-The alerter's log shows `telegram=on` at start.
+If a channel cannot be reached, the alert is still stored, the pass summary
+records the error under `errors.<channel>`, and the other channels still get it.
+That alert is not sent again to the failed channel later.
+
+The alerter has no route out of its own. It reaches these hosts only through the
+egress proxy, which refuses anything not in `egress/allowed-hosts.txt`:
+
+1. Fill in the channel's settings in `.env` yourself; tokens, the webhook URL and
+   the SMTP password are secrets. For Gmail, `SMTP_PASSWORD` is an app password.
+2. For email, add `SMTP_HOST` to `egress/allowed-hosts.txt`.
+3. `docker compose --profile egress up -d egress` (or `restart egress` after
+   editing the list), then `docker compose up -d alerter`.
+
+The alerter's log names the channels that are on at start, e.g.
+`delivery=telegram,email`.
+
+Checked on 2026-09-29, from the alerter container through the proxy: Telegram and
+Slack answered fake credentials with their own `401` / `404 no_team`; the email
+tunnel negotiated TLS 1.3 with an allowed host; an SMTP host not on the list, port
+25, and `mongodb:27017` were refused. No real message was sent: that needs your
+bot, webhook or mailbox.
 
 ## Rules
 
@@ -109,5 +125,5 @@ docker logs osint-lab-alerter-1       # every new alert is logged as a WARNING l
 
 ## Not in Phase 1
 
-- **Delivery:** email, webhooks and Slack. (Telegram is built; see above.)
+- **Delivery:** generic webhooks.
 - **Workflow:** acknowledging or closing an alert. Every alert is `open`.

@@ -4,9 +4,8 @@
   python -m alerting.alerter --once     # one pass, then exit
 
 Alerts are stored in `ti-alerts` and shown on the Kibana "TI Lab · Alerts"
-dashboard. With ALERT_TELEGRAM_ENABLED, new alerts at or above
-ALERT_TELEGRAM_MIN_SEVERITY are also sent to a Telegram chat (alerting/notify.py).
-Email, webhooks and Slack are not built.
+dashboard. New alerts can also go to Telegram, Slack and email, each switched on
+and given its own severity threshold in the environment (alerting/notify.py).
 
 Rules
 -----
@@ -290,7 +289,7 @@ class Elastic:
 # ------------------------------------------------------------------- pass
 
 def run_pass(store, es, minio, *, watchlist, min_confidence, backfill_hours=1, batch=2000,
-             now=None, notifier=None):
+             now=None, notifiers=()):
     """One pass over the three sources. Returns the summary also kept in alerter_state."""
     now = now or datetime.now(timezone.utc)
     created_at = now.isoformat()
@@ -357,11 +356,12 @@ def run_pass(store, es, minio, *, watchlist, min_confidence, backfill_hours=1, b
         # MinIO being down surfaces as urllib3's own errors, not OSError
         summary["errors"]["dead_letters"] = str(e)
 
-    if notifier and new_alerts:
-        try:
-            summary["notified"] = notifier.send(new_alerts)
-        except notify_mod.NotifyError as e:
-            summary["errors"]["telegram"] = str(e)
+    if new_alerts:
+        for notifier in notifiers:         # one channel failing does not stop the others
+            try:
+                summary.setdefault("notified", {})[notifier.channel] = notifier.send(new_alerts)
+            except notify_mod.NotifyError as e:
+                summary["errors"][notifier.channel] = str(e)
 
     store.record(summary)
     return summary
@@ -384,10 +384,11 @@ def main(argv=None):
                    min_confidence=int(env.get("ALERT_CRITICAL_MIN_CONFIDENCE", "90")),
                    backfill_hours=float(env.get("ALERT_BACKFILL_HOURS", "1")),
                    batch=int(env.get("ALERT_BATCH", "2000")))
-    options["notifier"] = notify_mod.from_env(env)
+    options["notifiers"] = notify_mod.from_env(env)
     interval = int(env.get("ALERT_INTERVAL_SECONDS", "60"))
-    log.info("watchlist=%s min_confidence=%d telegram=%s", options["watchlist"],
-             options["min_confidence"], "on" if options["notifier"] else "off")
+    log.info("watchlist=%s min_confidence=%d delivery=%s", options["watchlist"],
+             options["min_confidence"],
+             ",".join(n.channel for n in options["notifiers"]) or "off")
 
     while True:
         try:
