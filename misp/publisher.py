@@ -38,6 +38,8 @@ from bson import ObjectId
 from pymongo import MongoClient
 from pymongo.errors import PyMongoError
 
+from ingestion import datamode
+
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("misp.publisher")
@@ -56,7 +58,11 @@ TYPES = {
     "sha256": ("sha256", "Payload delivery"),
     "md5": ("md5", "Payload delivery"),
 }
-EVENT_TAGS = ("tlp:clear", "lab:synthetic")
+NAMES = datamode.stores()
+REAL = NAMES["mode"] == "real"
+# real data carries the environment's TLP (D8); lab data is synthetic and clear
+EVENT_TAGS = ((os.environ.get("DEFAULT_TLP", "TLP:AMBER").lower(),) if REAL
+              else ("tlp:clear", "lab:synthetic"))
 # fields of a raw record that name a threat; carried as attribute tags so the
 # OpenCTI connector (MISP_GUESS_THREAT_FROM_TAGS) can link the indicator to the
 # intrusion set, malware or campaign of the same name
@@ -123,7 +129,7 @@ def attribute(doc, ev_uuid):
 def event(ev_uuid, source, day):
     return {"Event": {
         "uuid": ev_uuid,
-        "info": f"OSINT lab feed: {source} {day}",
+        "info": f"OSINT {'feed' if REAL else 'lab feed'}: {source} {day}",
         "date": day,
         "distribution": "0",          # this organisation only
         "threat_level_id": "4",       # undefined: a feed, not an assessed incident
@@ -278,7 +284,7 @@ def main(argv=None):
     misp = Misp(env.get("MISP_URL", "https://misp-core"), env["MISP_KEY"],
                 verify_tls=env.get("MISP_VERIFY_TLS", "true").lower() not in ("0", "false", "no"))
     store = Store(MongoClient(env["MONGO_URI"], serverSelectionTimeoutMS=5000)[
-        env.get("MONGO_DB", "osint")])
+        NAMES["mongo_db"]])
     interval = int(env.get("MISP_PUBLISH_INTERVAL_SECONDS", "300"))
     backfill = float(env.get("MISP_PUBLISH_BACKFILL_HOURS", "1"))
     batch = int(env.get("MISP_PUBLISH_BATCH", "2000"))

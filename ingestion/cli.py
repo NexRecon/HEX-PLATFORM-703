@@ -10,7 +10,7 @@ import json
 import logging
 import sys
 
-from .gateway import DEAD_LETTER_PREFIX, RAW_BUCKET, RAW_PREFIX, Gateway
+from .gateway import DEAD_LETTER_PREFIX, RAW_PREFIX, Gateway
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
@@ -31,7 +31,7 @@ def cmd_replay(gw, args):
     The original raw record is kept in the dead-letter object, so replay is a
     fresh ingest of that record - not a patch of a half-processed event.
     """
-    obj = gw.client.get_object(RAW_BUCKET, args.key)
+    obj = gw.client.get_object(gw.raw_bucket, args.key)
     try:
         doc = json.loads(obj.read())
     finally:
@@ -58,7 +58,7 @@ def cmd_replay(gw, args):
         print(json.dumps(rep, indent=2))
 
     if total["rejected"] == 0 and args.remove:
-        gw.client.remove_object(RAW_BUCKET, args.key)
+        gw.client.remove_object(gw.raw_bucket, args.key)
         print(f"removed {args.key} (fully replayed)")
     return 0
 
@@ -70,7 +70,7 @@ def cmd_flush(gw, _args):
 
 def cmd_status(gw, _args):
     for label, prefix in (("raw batches", RAW_PREFIX), ("dead letters", DEAD_LETTER_PREFIX)):
-        objs = list(gw.client.list_objects(RAW_BUCKET, prefix=prefix + "/", recursive=True))
+        objs = list(gw.client.list_objects(gw.raw_bucket, prefix=prefix + "/", recursive=True))
         print(f"{label:14} {len(objs):5d}  ({sum(o.size for o in objs)} bytes)")
         for o in objs[-5:]:
             print(f"               {o.object_name}")

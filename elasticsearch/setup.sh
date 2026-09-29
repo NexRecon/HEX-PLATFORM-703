@@ -17,16 +17,21 @@ put() {  # put <path> <json>
 echo 'kibana_system password'
 put /_security/user/kibana_system/_password "{\"password\":\"${KIBANA_SYSTEM_PASSWORD}\"}" POST
 
+echo 'index templates (lab and real)'
+for f in /templates/*.json; do
+  put "/_index_template/$(basename "$f" .json)" "$(cat "$f")"
+done
+
 echo 'roles'
 # NiFi writes observables, and nothing else
 put /_security/role/ti_nifi_writer '{
   "cluster": ["monitor"],
-  "indices": [{"names": ["ti-observables*"], "privileges": ["index", "auto_configure"]}]}'
+  "indices": [{"names": ["ti-observables*", "ti-real-observables*"], "privileges": ["index", "auto_configure"]}]}'
 # the alerter reads the reference set and adds alerts; it cannot change one
 put /_security/role/ti_alerter '{
   "indices": [
-    {"names": ["ti-indicators*"], "privileges": ["read"]},
-    {"names": ["ti-alerts*"], "privileges": ["create_doc", "auto_configure"]}]}'
+    {"names": ["ti-indicators*", "ti-real-indicators*"], "privileges": ["read"]},
+    {"names": ["ti-alerts*", "ti-real-alerts*"], "privileges": ["create_doc", "auto_configure"]}]}'
 
 echo 'service users'
 put /_security/user/nifi_writer "{\"password\":\"${NIFI_ES_PASSWORD}\",\"roles\":[\"ti_nifi_writer\"],\"full_name\":\"NiFi ingestion flow\"}"

@@ -20,6 +20,7 @@ class MockCollector(Collector):
     data_type = "IOC"
     description = "synthetic IOCs (lab-only, no egress)"
     needs_network = False
+    synthetic = True           # never runs with DATA_MODE=real
 
     def load_config(self):
         return {"dir": self.env.get("SYNTHETIC_DIR", "/data/synthetic"),

@@ -23,12 +23,24 @@ import urllib.request
 ssl._create_default_https_context = ssl._create_unverified_context
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+def _load_datamode():
+    # by path: this runs on the host, where the ingestion package's own imports are missing
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "datamode", os.path.join(ROOT, "ingestion", "datamode.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+datamode = _load_datamode()
+
 PG_NAME = "OSINT Ingestion"
 
-RAW_BUCKET = "raw-data"
 S3_REGION = "us-east-1"          # MinIO ignores it, the AWS client still demands one
-ES_INDEX = "ti-observables"
 MONGO_COLLECTION = "ingest_events"
+BENIGN_FILE = os.path.join(ROOT, "nifi", "benign-values.txt")
 
 # threat context carried by the records that have it (the mock collector's);
 # confidence is the one numeric field and is handled on its own
@@ -41,11 +53,11 @@ def _string_or_null(attr):
             % (attr, attr))
 
 
-def observable_document():
-    """ReplaceText template for one ti-observables document.
+def observable_document(real=False, tlp=None):
+    """ReplaceText template for one ti-observables (or ti-real-observables) document.
 
     Matches the strict mapping in elasticsearch/templates/ti-observables.json
-    field for field. The context fields are optional, so a missing one is
+    (ti-real-observables.json adds `tlp`) field for field. The context fields are optional, so a missing one is
     written as null: an empty string would add a blank bucket to every
     dashboard panel, and for confidence ES would reject the document.
     """
@@ -59,7 +71,8 @@ def observable_document():
         # so the full re-read after a flow redeploy does not rewrite it
         "ingested_at": "${ingestion_timestamp:isEmpty():ifElse(${nifi_ingested_at},"
                        "${ingestion_timestamp})}",
-        "tags": "@@tags@@", "lab": True,
+        "tags": "@@tags@@", "lab": not real,
+        **({"tlp": tlp} if real else {}),
         "confidence": "@@confidence@@",
         **{f: f"@@{f}@@" for f in CONTEXT_STRINGS},
     }
@@ -83,6 +96,97 @@ def load_env():
 
 
 ENV = load_env()
+NAMES = datamode.stores(ENV)     # lab or real data: never the same stores
+REAL = NAMES["mode"] == "real"
+RAW_BUCKET = NAMES["raw_bucket"]
+ES_INDEX = NAMES["observables_index"]
+
+
+# --------------------------------------------------------------------------
+# the gates
+# --------------------------------------------------------------------------
+
+def lab_gate():
+    """Only RFC 5737 / RFC 2606 reserved values may be stored in the lab."""
+    return {"valid": (
+        "${ioc_type:equals('ipv4'):and(${value_normalized:matches("
+        "'^(192\\.0\\.2|198\\.51\\.100|203\\.0\\.113)\\.([0-9]{1,3})$')})"
+        ":or(${ioc_type:equals('domain'):and(${value_normalized:matches("
+        "'^.*\\.(example|test|example\\.com)$')})})"
+        ":or(${ioc_type:equals('email'):and(${value_normalized:matches("
+        "'^[^@]+@.*\\.(example|test|example\\.com)$')})})"
+        ":or(${ioc_type:equals('url'):and(${value_normalized:matches("
+        "'^\\w+://[^/]*\\.(example|test|example\\.com)(/.*)?$')})})"
+        ":or(${ioc_type:equals('sha256'):and(${value_normalized:matches("
+        "'^[a-f0-9]{64}$')})})"
+        ":or(${ioc_type:equals('md5'):and(${value_normalized:matches("
+        "'^[a-f0-9]{32}$')})})}")}
+
+
+def _alternation(values):
+    return "|".join(v.replace(".", "\\.") for v in values)
+
+
+def load_benign(path=BENIGN_FILE):
+    """(IPv4 addresses, domains, hashes) from benign-values.txt."""
+    ips, domains, hashes = [], [], []
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            v = line.split("#", 1)[0].strip().lower()
+            if not v:
+                continue
+            if all(part.isdigit() for part in v.split(".")) and v.count(".") == 3:
+                ips.append(v)
+            elif all(c in "0123456789abcdef" for c in v) and len(v) in (32, 64):
+                hashes.append(v)
+            else:
+                domains.append(v)
+    return ips, domains, hashes
+
+
+IPV4 = "((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
+HOST = "([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z][a-z0-9-]{1,62}"
+# private, loopback, link-local, shared, documentation, benchmark, multicast, reserved
+NOT_PUBLIC_IPV4 = ("^(0|10|127|22[4-9]|2[3-5][0-9])\\..*|^169\\.254\\..*"
+                   "|^172\\.(1[6-9]|2[0-9]|3[01])\\..*|^192\\.168\\..*"
+                   "|^100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\..*"
+                   "|^192\\.0\\.[02]\\..*|^198\\.51\\.100\\..*|^203\\.0\\.113\\..*"
+                   "|^198\\.1[89]\\..*")
+RESERVED_TLD = "example|test|invalid|localhost|local|internal|lan|arpa"
+
+
+def real_gate():
+    """The real-data gate (docs/team-deployment.md §7.4), as three exclusive routes.
+
+    synthetic  lab data that reached real stores: refused, to dead-letter
+    benign     known-benign or not public (private IPs, public resolvers, big
+               platforms, the source's own site): filtered, no alert
+    valid      a well-formed indicator: stored, with the environment's TLP
+    anything else (malformed) goes to dead-letter.
+    """
+    ips, domains, hashes = load_benign()
+    synthetic = ("threat_actor:startsWith('LAB-'):or(${malware:startsWith('LAB-')})"
+                 ":or(${campaign:startsWith('LAB-')}):or(${source:startsWith('lab-')})")
+    host_benign = (f"value_host:matches('^(.*\\.)?({_alternation(domains)})$')"
+                   f":or(${{value_host:matches('^(.*\\.)?({RESERVED_TLD})$')}})"
+                   # an RSS post linking to its own blog is not an indicator
+                   ":or(${source_host:isEmpty():not():and(${value_host:equals(${source_host})"
+                   ":or(${value_host:endsWith(${source_host:prepend('.')})})})})")
+    benign = (f"ioc_type:equals('ipv4'):and(${{value_normalized:matches('{NOT_PUBLIC_IPV4}')"
+              f":or(${{value_normalized:matches('^({_alternation(ips)})$')}})}})"
+              f":or(${{ioc_type:in('domain','url','email'):and(${{{host_benign}}})}})"
+              f":or(${{ioc_type:in('md5','sha256'):and(${{value_normalized:matches('^({'|'.join(hashes)})$')}})}})")
+    valid = (f"ioc_type:equals('ipv4'):and(${{value_normalized:matches('^{IPV4}$')}})"
+             f":or(${{ioc_type:equals('domain'):and(${{value_normalized:matches('^{HOST}$')}})}})"
+             f":or(${{ioc_type:equals('email'):and(${{value_normalized:matches('^[^@ ]+@{HOST}$')}})}})"
+             f":or(${{ioc_type:equals('url'):and(${{value_normalized:matches('^(https?|ftp)://{HOST}(:[0-9]+)?([/?#].*)?$')}})}})"
+             ":or(${ioc_type:equals('sha256'):and(${value_normalized:matches('^[a-f0-9]{64}$')})})"
+             ":or(${ioc_type:equals('md5'):and(${value_normalized:matches('^[a-f0-9]{32}$')})})")
+    return {
+        "synthetic": "${" + synthetic + "}",
+        "benign": "${" + synthetic + ":not():and(${" + benign + "})}",
+        "valid": "${" + synthetic + ":not():and(${" + benign + ":not()}):and(${" + valid + "})}",
+    }
 BASE = f"https://127.0.0.1:{ENV['NIFI_WEB_PORT']}/nifi-api"
 _TOKEN = None
 
@@ -197,31 +301,29 @@ def processors(creds_id, es_id, mongo_id):
           "tags_json": "${raw_tags:isEmpty():ifElse('[]',${raw_tags})}"},
          {}, []),
 
+        # the host part the real gate's benign checks look at; harmless in the lab
+        ("host", "org.apache.nifi.processors.attributes.UpdateAttribute",
+         "6b - Host of the value", (0, 1100),
+         {"value_host": "${ioc_type:equals('url'):ifElse("
+                        "${value_normalized:substringAfter('://'):substringBefore('/')"
+                        ":substringBefore('?'):substringBefore(':')},"
+                        "${ioc_type:equals('email'):ifElse(${value_normalized:substringAfter('@')},"
+                        "${value_normalized})})}",
+          "source_host": "${source:startsWith('rss:'):ifElse(${source:substringAfter('rss:')},'')}"},
+         {}, []),
+
         ("gate", "org.apache.nifi.processors.standard.RouteOnAttribute",
-         "7 - Lab-safety gate", (0, 1200),
+         "7 - Real-data gate" if REAL else "7 - Lab-safety gate", (0, 1200),
          {"Routing Strategy": "Route to Property name",
-          # defence in depth: only RFC 5737 / RFC 2606 reserved values may be stored
-          "valid": (
-              "${ioc_type:equals('ipv4'):and(${value_normalized:matches("
-              "'^(192\\.0\\.2|198\\.51\\.100|203\\.0\\.113)\\.([0-9]{1,3})$')})"
-              ":or(${ioc_type:equals('domain'):and(${value_normalized:matches("
-              "'^.*\\.(example|test|example\\.com)$')})})"
-              ":or(${ioc_type:equals('email'):and(${value_normalized:matches("
-              "'^[^@]+@.*\\.(example|test|example\\.com)$')})})"
-              ":or(${ioc_type:equals('url'):and(${value_normalized:matches("
-              "'^\\w+://[^/]*\\.(example|test|example\\.com)(/.*)?$')})})"
-              ":or(${ioc_type:equals('sha256'):and(${value_normalized:matches("
-              "'^[a-f0-9]{64}$')})})"
-              ":or(${ioc_type:equals('md5'):and(${value_normalized:matches("
-              "'^[a-f0-9]{32}$')})})}"
-          )},
+          # defence in depth: the lab stores only RFC 5737 / RFC 2606 reserved values
+          **(real_gate() if REAL else lab_gate())},
          {}, []),
 
         ("build_doc", "org.apache.nifi.processors.standard.ReplaceText",
          "8 - Build observable document", (-300, 1400),
          {"Replacement Strategy": "Always Replace",
           "Evaluation Mode": "Entire text",
-          "Replacement Value": observable_document()},
+          "Replacement Value": observable_document(REAL, ENV.get("DEFAULT_TLP") or "TLP:AMBER")},
          {}, []),
 
         ("to_es", "org.apache.nifi.processors.elasticsearch.PutElasticsearchJson",
@@ -237,7 +339,7 @@ def processors(creds_id, es_id, mongo_id):
 
         ("to_mongo", "org.apache.nifi.processors.mongodb.PutMongo",
          "10 - Store envelope + provenance (MongoDB)", (300, 1400),
-         {"Client Service": mongo_id, "Mongo Database Name": ENV.get("MONGO_DB", "osint"),
+         {"Client Service": mongo_id, "Mongo Database Name": NAMES["mongo_db"],
           "Mongo Collection Name": MONGO_COLLECTION,
           "Mode": "update", "Upsert": "true", "Update Query Key": "event_id"},
          {}, ["success"]),
@@ -246,6 +348,13 @@ def processors(creds_id, es_id, mongo_id):
          "DL - Dead letter", (0, 1800),
          dict(s3, Bucket=RAW_BUCKET, **{
              "Object Key": "dead-letter/nifi/${now():format('yyyy/MM/dd')}/"
+                           "${event_id:isEmpty():ifElse(${uuid},${event_id})}.json"}),
+         {}, ["success", "failure"]),
+
+        ("filtered", "org.apache.nifi.processors.aws.s3.PutS3Object",
+         "F - Filtered known-benign", (-400, 1400),
+         dict(s3, Bucket=RAW_BUCKET, **{
+             "Object Key": "filtered/${now():format('yyyy/MM/dd')}/"
                            "${event_id:isEmpty():ifElse(${uuid},${event_id})}.json"}),
          {}, ["success", "failure"]),
 
@@ -274,7 +383,8 @@ CONNECTIONS = [
     ("route_type", ["IOC"], "enrich"),
     ("route_type", ["CONTENT"], "to_mongo"),   # envelope still intact here
     ("route_type", ["unmatched"], "parked"),
-    ("enrich", ["success"], "gate"),
+    ("enrich", ["success"], "host"),
+    ("host", ["success"], "gate"),
     ("gate", ["valid"], "build_doc"),
     ("gate", ["valid"], "to_mongo"),      # branch before the doc is rewritten
     ("gate", ["unmatched"], "dead_letter"),
@@ -340,7 +450,14 @@ def remove_pg(root_id):
     return True
 
 
+def connections():
+    extra = [("gate", ["synthetic"], "dead_letter"), ("gate", ["benign"], "filtered")] if REAL else []
+    return CONNECTIONS + extra
+
+
 def build():
+    print(f"DATA_MODE={NAMES['mode']}: bucket {RAW_BUCKET}, index {ES_INDEX}, "
+          f"MongoDB {NAMES['mongo_db']}")
     root = get("/flow/process-groups/root")["processGroupFlow"]["id"]
     if remove_pg(root):
         print(f"removed existing '{PG_NAME}'")
@@ -381,6 +498,8 @@ def build():
 
     ids = {}
     for key, ptype, name, (x, y), props, sched, auto in processors(creds["id"], es["id"], mongo["id"]):
+        if key == "filtered" and not REAL:
+            continue                    # only the real-data gate filters
         cfg = {"properties": props, "autoTerminatedRelationships": auto}
         cfg.update(sched)
         created = post(f"/process-groups/{pg_id}/processors",
@@ -390,13 +509,14 @@ def build():
         ids[key] = created["id"]
         print(f"  + {name}")
 
-    for src, rels, dst in CONNECTIONS:
+    wanted = connections()
+    for src, rels, dst in wanted:
         post(f"/process-groups/{pg_id}/connections",
              {"revision": {"version": 0},
               "component": {"source": {"id": ids[src], "groupId": pg_id, "type": "PROCESSOR"},
                             "destination": {"id": ids[dst], "groupId": pg_id, "type": "PROCESSOR"},
                             "selectedRelationships": rels}})
-    print(f"{len(CONNECTIONS)} connections created")
+    print(f"{len(wanted)} connections created")
     return pg_id
 
 

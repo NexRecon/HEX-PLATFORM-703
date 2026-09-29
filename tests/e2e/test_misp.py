@@ -13,11 +13,15 @@ import time
 import unittest
 import uuid
 
+
 import requests
 from pymongo import MongoClient
 
-from ingestion import Gateway
+from ingestion import Gateway, datamode
 from misp.publisher import Misp, Store, attribute, event_uuid, publish_once
+
+if datamode.mode() == "real":
+    raise unittest.SkipTest("the end-to-end suites use synthetic data: run them with DATA_MODE=lab")
 
 SOURCE = "lab-e2e-misp"
 TIMEOUT = 180            # NiFi lists raw/ every 30 s

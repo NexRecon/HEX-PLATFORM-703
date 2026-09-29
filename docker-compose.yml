@@ -79,6 +79,7 @@ services:
       - ALERTER_ES_PASSWORD=${ALERTER_ES_PASSWORD}
     volumes:
       - ./elasticsearch/setup.sh:/setup.sh:ro
+      - ./elasticsearch/templates:/templates:ro
     entrypoint: ["/bin/sh", "/setup.sh"]
     networks: [backend]
     restart: "no"
@@ -164,7 +165,7 @@ services:
     command:
       - >
         mc alias set local http://minio:9000 "$${MINIO_ROOT_USER}" "$${MINIO_ROOT_PASSWORD}" &&
-        mc mb -p local/raw-data local/normalized-data local/reports local/evidence &&
+        mc mb -p local/raw-data local/real-raw-data local/normalized-data local/reports local/evidence &&
         echo 'buckets ready';
     networks: [backend]
     restart: "no"
@@ -233,6 +234,7 @@ services:
       - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD}
       - MONGO_URI=mongodb://${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}@mongodb:27017
       - MONGO_DB=${MONGO_DB}
+      - DATA_MODE=${DATA_MODE:-lab}          # lab | real: which stores (ingestion/datamode.py)
       - INGEST_SPOOL_DIR=/var/spool/ingest
       # --- mock (synthetic, no egress) ---
       - COLLECTOR_MOCK_ENABLED=${COLLECTOR_MOCK_ENABLED:-true}
@@ -319,6 +321,7 @@ services:
       - ES_PASSWORD=${ALERTER_ES_PASSWORD}
       - MONGO_URI=mongodb://${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}@mongodb:27017
       - MONGO_DB=${MONGO_DB}
+      - DATA_MODE=${DATA_MODE:-lab}
       - MINIO_ENDPOINT=minio:9000
       - MINIO_ROOT_USER=${MINIO_ROOT_USER}
       - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD}

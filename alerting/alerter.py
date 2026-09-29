@@ -41,6 +41,7 @@ from pymongo import MongoClient
 from pymongo.errors import PyMongoError
 
 from alerting import notify as notify_mod
+from ingestion import datamode
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s [%(levelname)s] %(message)s")
@@ -49,9 +50,10 @@ log = logging.getLogger("alerting")
 # Namespace for alert ids. Fixed forever: changing it re-raises every alert.
 NS_ALERT = uuid.UUID("5d0c3a7e-8b21-5f44-9e6a-2c7b1f0d9a13")
 STATE_ID = "alerter"
-ALERT_INDEX = "ti-alerts"
-REFERENCE_INDEX = "ti-indicators"
-RAW_BUCKET = "raw-data"
+NAMES = datamode.stores()          # lab or real data: never the same stores
+ALERT_INDEX = NAMES["alerts_index"]
+REFERENCE_INDEX = NAMES["reference_index"]
+RAW_BUCKET = NAMES["raw_bucket"]
 DEAD_LETTER_PREFIX = "dead-letter/"
 CONTEXT_FIELDS = ("threat_actor", "malware", "campaign")
 MAX_REJECTS_KEPT = 20
@@ -376,7 +378,7 @@ def main(argv=None):
 
     env = os.environ
     store = Store(MongoClient(env["MONGO_URI"], serverSelectionTimeoutMS=5000)[
-        env.get("MONGO_DB", "osint")])
+        NAMES["mongo_db"]])
     es = Elastic(env.get("ES_URL", "http://elasticsearch:9200"), env["ES_USER"], env["ES_PASSWORD"])
     minio = Minio(env.get("MINIO_ENDPOINT", "minio:9000"), access_key=env["MINIO_ROOT_USER"],
                   secret_key=env["MINIO_ROOT_PASSWORD"], secure=False)

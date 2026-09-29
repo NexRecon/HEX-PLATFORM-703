@@ -8,6 +8,9 @@ WORKDIR /app
 COPY alerting/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt \
     && useradd --create-home --uid 10003 alerter
+# the store names only; not the rest of the ingestion package
+RUN mkdir -p /app/ingestion && touch /app/ingestion/__init__.py
+COPY ingestion/datamode.py /app/ingestion/
 COPY alerting/__init__.py alerting/alerter.py alerting/notify.py /app/alerting/
 ENV PYTHONUNBUFFERED=1 PYTHONPATH=/app
 USER alerter

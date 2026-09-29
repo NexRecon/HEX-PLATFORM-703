@@ -115,6 +115,8 @@ services:
       - MISP_VERIFY_TLS=false          # self-signed lab certificate, internal network
       - MONGO_URI=mongodb://${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}@mongodb:27017
       - MONGO_DB=${MONGO_DB}
+      - DATA_MODE=${DATA_MODE:-lab}
+      - DEFAULT_TLP=${DEFAULT_TLP:-TLP:AMBER}
       - MISP_PUBLISH_INTERVAL_SECONDS=${MISP_PUBLISH_INTERVAL_SECONDS:-300}
       - MISP_PUBLISH_BACKFILL_HOURS=${MISP_PUBLISH_BACKFILL_HOURS:-1}
     mem_limit: 128m

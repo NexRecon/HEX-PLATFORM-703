@@ -1,6 +1,8 @@
 """Which collectors exist. Adding a source = one import plus one list entry."""
 import logging
 
+from ingestion import datamode
+
 log = logging.getLogger("collector.registry")
 
 # (module path, class name) - imported lazily so a connector whose optional
@@ -27,4 +29,14 @@ def all_collectors(env=None):
 
 
 def enabled_collectors(env=None):
-    return [c for c in all_collectors(env) if c.enabled]
+    real = datamode.mode(env) == "real"
+    chosen = []
+    for c in all_collectors(env):
+        if not c.enabled:
+            continue
+        if real and getattr(c, "synthetic", False):
+            # synthetic data must never reach the real stores, whatever the switch says
+            log.warning("collector %s is synthetic: not run with DATA_MODE=real", c.name)
+            continue
+        chosen.append(c)
+    return chosen

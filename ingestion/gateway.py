@@ -25,11 +25,10 @@ from datetime import datetime, timezone
 from minio import Minio
 from minio.error import S3Error
 
-from . import envelope
+from . import datamode, envelope
 
 log = logging.getLogger("ingestion.gateway")
 
-RAW_BUCKET = "raw-data"
 RAW_PREFIX = "raw"
 DEAD_LETTER_PREFIX = "dead-letter"
 
@@ -54,7 +53,9 @@ class Gateway:
         )
         self.spool_dir = spool_dir or os.environ.get("INGEST_SPOOL_DIR", "/var/spool/ingest")
         self._mongo_uri = mongo_uri or os.environ.get("MONGO_URI")
-        self._mongo_db = mongo_db or os.environ.get("MONGO_DB", "osint")
+        names = datamode.stores()          # lab or real data: never the same stores
+        self.raw_bucket = names["raw_bucket"]
+        self._mongo_db = mongo_db or names["mongo_db"]
         self._mongo = None
 
     # ---------------------------------------------------------------- storage
@@ -112,7 +113,7 @@ class Gateway:
             try:
                 with open(path, encoding="utf-8") as fh:
                     item = json.load(fh)
-                self._put(RAW_BUCKET, item["key"], item["payload"])
+                self._put(self.raw_bucket, item["key"], item["payload"])
                 os.remove(path)
                 sent += 1
             except Exception as e:                      # noqa: BLE001
@@ -139,7 +140,7 @@ class Gateway:
             chunk = records[offset:offset + batch_size]
             batch_id = f"{collector}-{ts}-{uuid.uuid4().hex[:8]}"
             key = f"{RAW_PREFIX}/{collector}/{y}/{m}/{d}/{batch_id}.json"
-            raw_object = f"minio://{RAW_BUCKET}/{key}"
+            raw_object = f"minio://{self.raw_bucket}/{key}"
 
             good, bad = [], []
             for rec in chunk:
@@ -161,9 +162,9 @@ class Gateway:
 
             if bad:
                 dl_key = f"{DEAD_LETTER_PREFIX}/{collector}/{y}/{m}/{d}/{batch_id}.json"
-                self._put(RAW_BUCKET, dl_key, {"schema_version": envelope.SCHEMA_VERSION,
+                self._put(self.raw_bucket, dl_key, {"schema_version": envelope.SCHEMA_VERSION,
                                                "stage": "gateway", "items": bad})
-                report["dead_letters"].append(f"minio://{RAW_BUCKET}/{dl_key}")
+                report["dead_letters"].append(f"minio://{self.raw_bucket}/{dl_key}")
                 report["rejected"] += len(bad)
 
             if not good:
@@ -180,7 +181,7 @@ class Gateway:
                 "events": good,
             }
             try:
-                size = self._put(RAW_BUCKET, key, payload)
+                size = self._put(self.raw_bucket, key, payload)
                 status, spooled = "delivered", None
             except Exception:                            # noqa: BLE001
                 spooled = self._spool(key, payload)

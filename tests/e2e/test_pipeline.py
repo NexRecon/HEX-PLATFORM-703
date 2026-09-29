@@ -16,6 +16,7 @@ import unittest
 from collections import Counter
 from datetime import datetime, timezone
 
+
 import requests
 from pymongo import MongoClient
 
@@ -25,9 +26,12 @@ from collectors.paste.collector import PasteCollector
 from collectors.rss.collector import RssCollector
 from collectors.telegram.collector import TelegramCollector
 from collectors.torbot.collector import TorBotCollector
-from ingestion import Gateway
+from ingestion import Gateway, datamode
 from ingestion.envelope import dedup_key, event_id
 from tests import fixtures
+
+if datamode.mode() == "real":
+    raise unittest.SkipTest("the end-to-end suites use synthetic data: run them with DATA_MODE=lab")
 
 ES_URL = os.environ.get("ES_URL", "http://elasticsearch:9200")
 ES_AUTH = ("elastic", os.environ.get("ELASTIC_PASSWORD", ""))

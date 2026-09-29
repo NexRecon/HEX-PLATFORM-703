@@ -15,6 +15,7 @@ import time
 import unittest
 import uuid
 
+
 import requests
 from minio import Minio
 from pymongo import MongoClient
@@ -22,9 +23,12 @@ from pymongo import MongoClient
 from alerting.alerter import Elastic, Store, alert_id, parse_watchlist, run_pass
 from collectors.framework.runner import run_one
 from collectors.rss.collector import RssCollector
-from ingestion import Gateway
+from ingestion import Gateway, datamode
 from ingestion.envelope import dedup_key, event_id
 from tests import fixtures
+
+if datamode.mode() == "real":
+    raise unittest.SkipTest("the end-to-end suites use synthetic data: run them with DATA_MODE=lab")
 
 ES_URL = os.environ.get("ES_URL", "http://elasticsearch:9200")
 ES_AUTH = ("elastic", os.environ.get("ELASTIC_PASSWORD", ""))
