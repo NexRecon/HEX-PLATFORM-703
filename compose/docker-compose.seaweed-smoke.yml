@@ -16,7 +16,7 @@ services:
       - ./seaweed/s3.smoke.json:/etc/seaweedfs/s3.json:ro
     networks: [collection]
     healthcheck:
-      test: ["CMD-SHELL", "curl -s http://localhost:8333/ >/dev/null 2>&1"]
+      test: ["CMD-SHELL", "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8333/ | grep -q '^[2-4]'"]
       interval: 5s
       timeout: 5s
       retries: 20

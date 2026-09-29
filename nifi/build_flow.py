@@ -116,7 +116,8 @@ get, post, put, delete = (lambda p: call("GET", p),
 
 def s3_common(creds_id):
     return {"Region": S3_REGION,
-            "Endpoint Override URL": f"http://{ENV.get('MINIO_ENDPOINT', 'minio:9000')}",
+            "Endpoint Override URL": "http://" + (os.environ.get("MINIO_ENDPOINT")
+                                                  or ENV.get("MINIO_ENDPOINT", "minio:9000")),
             "AWS Credentials Provider Service": creds_id,
             # the endpoint is a bare hostname (minio, seaweedfs), so the bucket
             # cannot be a subdomain of it

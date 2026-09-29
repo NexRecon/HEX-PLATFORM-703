@@ -34,7 +34,7 @@ services:
       - ./misp:/app/misp:ro
       - ./tests:/app/tests:ro
     environment:
-      - MINIO_ENDPOINT=minio:9000
+      - MINIO_ENDPOINT=${TEST_S3_ENDPOINT:-minio:9000}   # seaweed_e2e.ps1 points it at SeaweedFS
       - MINIO_ROOT_USER=${MINIO_ROOT_USER}
       - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD}
       - MONGO_URI=mongodb://${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}@mongodb:27017

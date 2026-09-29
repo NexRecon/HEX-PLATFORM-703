@@ -64,7 +64,9 @@ do not switch anything on by themselves:
 - **D1** is a yes to the direction only. No real source is collected until the
   legal review of that source is done (step 8 of [§12](#12-order-of-work)).
 - **D5** stays conditional: SeaweedFS replaces MinIO only when the end-to-end suite
-  passes against it. `OBJECT_STORE_PROVIDER=minio` stays in `.env.example` until then.
+  passes against it. *That condition was met on 2026-09-29* (see §11): the servers
+  use SeaweedFS. The lab itself stays on MinIO until its data is moved over, and
+  `OBJECT_STORE_PROVIDER=minio` in `.env.example` is only a marker; no code reads it yet.
 
 ## 2. Topology and sizing
 
@@ -434,7 +436,7 @@ lab, and run the end-to-end suite after each.
 | NiFi | 1.28.0 | 1.x support ended 2024-12-08; the last 1.x release is 1.28.1 | 2.x. The flow uses only standard processors, with no scripts, variables or templates, and `build_flow.py` rebuilds it. *Done on 2026-09-28: 2.12.0; see "The NiFi 2.12.0 upgrade" below* |
 | Elasticsearch, Kibana | 8.15.0 | 8.x is maintained until 2027-01-15, but only its last minor, 8.19, still gets fixes | 8.19 first (same major, the smallest step); 9.x as a separate project. *Done on 2026-09-28: 8.19.22; see "The Elasticsearch and Kibana 8.19.22 upgrade" below* |
 | RabbitMQ | 3.13 | community support ended 2024-09-17 | the 4.x release that the chosen OpenCTI version supports. *Done on 2026-09-22: 4.3, with OpenCTI's settings in `compose/rabbitmq.conf`* |
-| MinIO | release of 2024-08-17 | project archived 2026-04-25; images removed from Docker Hub 2026-09-11. The lab now pulls identical ones from quay.io | D5 |
+| MinIO | release of 2024-08-17 | project archived 2026-04-25; images removed from Docker Hub 2026-09-11. The lab now pulls identical ones from quay.io | D5: SeaweedFS. *End-to-end suite passed on it on 2026-09-29; see "SeaweedFS for D5" below* |
 | OpenCTI and its connector | 6.2.18 | a 2024 release | the current release, with its matching connector. *Done on 2026-09-22: 7.260921.0. Every count matched before and after; see "The OpenCTI 7 upgrade" below* |
 | Wazuh | 4.9.0 | the current line is 4.14 | the current 4.x. The DockerListener patch refuses to apply to changed upstream code, so the upgrade shows whether it is still needed. *Done on 2026-09-26: 4.14.8, and the patch is still needed; see "The Wazuh 4.14.8 upgrade" below* |
 | MongoDB | 7.0 | supported until 2027-08-31 | keep; 8.0 later |
@@ -542,6 +544,29 @@ answered.
 
 For D5: OpenCTI's own docker setup now ships `pgsty/silo`, the MinIO fork, as
 its object store.
+
+### SeaweedFS for D5 (2026-09-29)
+
+`chrislusf/seaweedfs:4.47` was run next to MinIO (`compose/docker-compose.seaweed.yml`)
+with MinIO's credentials and bucket names, so the pipeline needed only another
+endpoint. `.\scripts\seaweed_e2e.ps1` rebuilds the NiFi flow against it, runs the
+end-to-end suite, and always rebuilds the flow against MinIO afterwards.
+
+**Result:** 20 tests pass, the 4 MISP ones skipped while MISP is stopped. Collectors
+wrote batches through the gateway, NiFi listed and fetched them, and the dead-letter
+test found NiFi's dead letter through the SeaweedFS endpoint, so both directions
+went through SeaweedFS. MinIO and its data were not touched.
+
+**What it took:**
+- `weed server` binds only to the one address it detects. On a container in two
+  networks, the other network got "connection refused". It now runs with
+  `-ip=seaweedfs -ip.bind=0.0.0.0`.
+- The healthcheck `curl -s … >/dev/null` reported healthy before S3 was listening.
+  It now requires an HTTP status code, and the smoke-test compose has the same fix.
+- NiFi's S3 processors need path-style access, already set for NiFi 2.
+
+**Not done yet:** moving the lab's own data from MinIO to SeaweedFS. That is a copy
+of the buckets and a change of `MINIO_ENDPOINT`; the servers start on SeaweedFS directly.
 
 ### The Elasticsearch and Kibana 8.19.22 upgrade (2026-09-28)
 

@@ -73,6 +73,8 @@ function Invoke-Config {
     "sync" = @("-f", "docker-compose.yml", "-f", "compose/docker-compose.ti.yml",
                "-f", "compose/docker-compose.misp.yml", "-f", "compose/docker-compose.sync.yml")
     "test" = @("-f", "docker-compose.yml", "-f", "compose/docker-compose.test.yml", "--profile", "test")
+    "seaweed" = @("-f", "docker-compose.yml", "-f", "compose/docker-compose.seaweed.yml", "--profile", "seaweed")
+    "seaweed smoke" = @("-f", "compose/docker-compose.seaweed-smoke.yml")
   }
   foreach ($name in $stacks.Keys) {
     $files = $stacks[$name]
