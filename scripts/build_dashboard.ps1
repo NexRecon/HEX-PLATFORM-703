@@ -3,6 +3,7 @@
 #   TI Lab - Live Pipeline      ti-observables, what the collectors deliver through NiFi
 #   TI Lab - Alerts             ti-alerts, what alerting/alerter.py raised
 #   TI Lab - Threat Indicators  ti-indicators, the seeder's reference set (only if seeded)
+#   TI Real - Live / Alerts     ti-real-observables / ti-real-alerts (DATA_MODE=real)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
@@ -29,3 +30,5 @@ curl.exe -s -u "elastic:$pw" -H "kbn-xsrf: true" -F "file=@kibana/dashboards/ti-
 Write-Host "`n`nOpen: http://127.0.0.1:5601/app/dashboards#/view/ti-live-dashboard" -ForegroundColor Green
 Write-Host "      http://127.0.0.1:5601/app/dashboards#/view/ti-alerts-dashboard" -ForegroundColor Green
 if ($id -ne "-") { Write-Host "      http://127.0.0.1:5601/app/dashboards#/view/ti-lab-dashboard" -ForegroundColor Green }
+Write-Host "      http://127.0.0.1:5601/app/dashboards#/view/ti-real-dashboard" -ForegroundColor Green
+Write-Host "      http://127.0.0.1:5601/app/dashboards#/view/ti-real-alerts-dashboard" -ForegroundColor Green

@@ -20,7 +20,8 @@ $env:COMPOSE_IGNORE_ORPHANS = "True"
 $files = @("-f", "docker-compose.yml", "-f", "compose/docker-compose.test.yml")
 
 Write-Host "Unit tests" -ForegroundColor Cyan
-docker compose @files run --rm tests python -m unittest discover -s tests/unit -t . -v
+# unit tests are the same whatever the lab's DATA_MODE is
+docker compose @files run --rm -e DATA_MODE=lab tests python -m unittest discover -s tests/unit -t . -v
 if ($LASTEXITCODE -ne 0) { Write-Host "unit tests failed" -ForegroundColor Red; exit $LASTEXITCODE }
 
 if ($E2E) {

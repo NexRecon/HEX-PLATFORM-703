@@ -188,7 +188,7 @@ def dead_letter_alert(key, body, created_at):
             else body.get("data_type")
         return {**base, "alert_id": alert_id("dead-letter", f"nifi|{name}"), "severity": "medium",
                 "message": f"NiFi did not store {what} from {body.get('source')} "
-                           f"(refused by the lab-safety gate, or a step failed) ({key})",
+                           f"(refused by the data gate, or a step failed) ({key})",
                 "matched_ioc": raw.get("value") if body.get("data_type") == "IOC" else None,
                 "ioc_type": raw.get("ioc_type"), "source": body.get("source"),
                 "collector": body.get("collector"), "event_id": body.get("event_id")}

@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 from xml.etree import ElementTree
 
 from collectors.framework import Collector, CollectorError, Fetcher, extract_iocs, iso_timestamp
+from ingestion import datamode
 
 log = logging.getLogger("collector.rss")
 
@@ -82,6 +83,13 @@ class RssCollector(Collector):
             return (node.text or "").strip()
         node = entry.find(f"{ATOM}link")
         return node.get("href", "") if node is not None else ""
+
+    def prepare_for_storage(self, records):
+        # real data: a post is kept as its title and link; the text is used only
+        # to extract indicators (docs/team-deployment.md §7.5)
+        if datamode.mode(self.env) != "real":
+            return records
+        return [{k: v for k, v in r.items() if k != "content"} for r in records]
 
     def derive(self, records):
         """Indicators mentioned in a post become IOC records of their own."""

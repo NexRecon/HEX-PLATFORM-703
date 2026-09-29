@@ -2,7 +2,7 @@
 
 Usage:  python build_dashboard.py [<ti-indicators data view id>] [out.ndjson]
 
-Three dashboards:
+Five dashboards:
 - "TI Lab · Live Pipeline" on `ti-observables`, the index NiFi fills from the
   collectors. Its data view is part of the output (fixed id `ti-observables`,
   time field `first_seen`), so it needs nothing beforehand.
@@ -11,6 +11,9 @@ Three dashboards:
 - "TI Lab · Threat Indicators" on `ti-indicators`, the reference set written
   by the seeder (scripts/seed_data.ps1). Built only when that data view's id
   is given, since the seeder creates it.
+- "TI Real · Live" and "TI Real · Alerts" on `ti-real-observables` and
+  `ti-real-alerts`, what real sources deliver with DATA_MODE=real. Own data views
+  and ids, so real and lab dashboards never share a panel.
 
 Produces aggregation-based visualizations and one saved search; import with
 the Kibana _import API.
@@ -23,6 +26,8 @@ REFERENCE_VIEW_ID = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] != "-" else
 OUT = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(__file__), "ti-lab-dashboard.ndjson")
 LIVE_VIEW_ID = "ti-observables"
 ALERTS_VIEW_ID = "ti-alerts"
+REAL_VIEW_ID = "ti-real-observables"
+REAL_ALERTS_VIEW_ID = "ti-real-alerts"
 
 
 def viz(vid, title, vis_state, view_id, query="", filters=None):
@@ -219,6 +224,53 @@ objects.append(dashboard(
      ("alerts-viz-severity", 29, 0, 19, 12), ("alerts-viz-timeline", 0, 12, 48, 12),
      ("alerts-latest", 0, 24, 48, 18, "search")],
     alerts, time_from="now-7d"))
+
+# ---- real data (DATA_MODE=real): ti-real-observables, ti-real-alerts ----
+objects.append({"id": REAL_VIEW_ID, "type": "index-pattern",
+                "attributes": {"title": "ti-real-observables", "name": "ti-real-observables",
+                               "timeFieldName": "first_seen"},
+                "references": []})
+real = [
+    viz("real-viz-count", "Real · Total IOCs", metric_state("Total IOCs"), REAL_VIEW_ID),
+    viz("real-viz-type", "Real · By IOC Type", pie_state("type"), REAL_VIEW_ID),
+    viz("real-viz-tlp", "Real · By TLP", pie_state("tlp"), REAL_VIEW_ID),
+    viz("real-viz-collector", "Real · By Collector", pie_state("collector"), REAL_VIEW_ID),
+    viz("real-viz-source", "Real · Top Sources", bar_state("source", size=15, horizontal=True), REAL_VIEW_ID),
+    viz("real-viz-timeline", "Real · IOCs Over Time (first seen)",
+        timeline_state("IOCs over time", "first_seen"), REAL_VIEW_ID),
+    viz("real-viz-values", "Real · Latest Indicator Values", table_state("Values", "value", size=25),
+        REAL_VIEW_ID),
+]
+objects += real
+objects.append(dashboard(
+    "ti-real-dashboard", "TI Real · Live",
+    "Indicators from real sources (DATA_MODE=real) that passed the real-data gate: "
+    "well-formed and public, known-benign values filtered out, each with its TLP. "
+    "Never holds lab data.",
+    [("real-viz-count", 0, 0, 10, 12), ("real-viz-type", 10, 0, 13, 12),
+     ("real-viz-tlp", 23, 0, 12, 12), ("real-viz-collector", 35, 0, 13, 12),
+     ("real-viz-source", 0, 12, 24, 15), ("real-viz-timeline", 24, 12, 24, 15),
+     ("real-viz-values", 0, 27, 48, 18)],
+    real, time_from="now-1y"))
+
+objects.append({"id": REAL_ALERTS_VIEW_ID, "type": "index-pattern",
+                "attributes": {"title": "ti-real-alerts", "name": "ti-real-alerts",
+                               "timeFieldName": "created_at"},
+                "references": []})
+real_alerts = [
+    viz("real-alerts-viz-count", "Real Alerts · Total", metric_state("Alerts"), REAL_ALERTS_VIEW_ID),
+    viz("real-alerts-viz-rule", "Real Alerts · By Rule", pie_state("rule"), REAL_ALERTS_VIEW_ID),
+    viz("real-alerts-viz-severity", "Real Alerts · By Severity", pie_state("severity"), REAL_ALERTS_VIEW_ID),
+    saved_search("real-alerts-latest", "Real Alerts · Latest", REAL_ALERTS_VIEW_ID,
+                 ["rule", "severity", "matched_ioc", "source", "message"], "created_at"),
+]
+objects += real_alerts
+objects.append(dashboard(
+    "ti-real-alerts-dashboard", "TI Real · Alerts",
+    "Alerts over real data, raised by alerting/alerter.py with DATA_MODE=real.",
+    [("real-alerts-viz-count", 0, 0, 10, 12), ("real-alerts-viz-rule", 10, 0, 19, 12),
+     ("real-alerts-viz-severity", 29, 0, 19, 12), ("real-alerts-latest", 0, 12, 48, 18, "search")],
+    real_alerts, time_from="now-7d"))
 
 # ---- reference set: ti-indicators (the seeder) ----
 if REFERENCE_VIEW_ID:

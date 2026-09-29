@@ -34,6 +34,13 @@ class Rss(unittest.TestCase):
     def test_reads_rss_and_atom(self):
         self.assertEqual(len(self.records), 4)
 
+    def test_real_data_keeps_the_link_not_the_text(self):
+        real = RssCollector(dict(fixtures.collector_env(), DATA_MODE="real"))
+        stored = real.prepare_for_storage(self.records)
+        self.assertTrue(all("content" not in r and "link" in r for r in stored))
+        self.assertTrue(all("content" in r for r in RssCollector(fixtures.collector_env())
+                            .prepare_for_storage(self.records)))
+
     def test_pubdate_becomes_an_iso_first_seen(self):
         ioc = self.iocs["http://verify-rss-c2.example/gate.php"]
         self.assertEqual(ioc["first_seen"], "2026-09-20T06:00:00+00:00")

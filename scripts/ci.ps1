@@ -119,7 +119,7 @@ sys.exit(1 if bad else 0)
 
 function Invoke-Unit {
   Step "unit tests" {
-    docker compose --env-file $envFile -f docker-compose.yml -f compose/docker-compose.test.yml run --rm tests
+    docker compose --env-file $envFile -f docker-compose.yml -f compose/docker-compose.test.yml run --rm -e DATA_MODE=lab tests
   }
 }
 

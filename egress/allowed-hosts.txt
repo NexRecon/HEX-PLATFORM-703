@@ -5,3 +5,9 @@ api.telegram.org
 # Slack: incoming webhooks for alerts
 hooks.slack.com
 # Email: add your SMTP server here, e.g. smtp.gmail.com
+# RSS: security vendors' research blogs (COLLECTOR_RSS_FEEDS)
+unit42.paloaltonetworks.com
+blog.talosintelligence.com
+thedfirreport.com
+www.welivesecurity.com
+research.checkpoint.com
