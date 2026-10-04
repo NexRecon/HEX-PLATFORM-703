@@ -73,7 +73,10 @@ else:
             name = c.get("title") or c.get("username") or c.get("first_name")
             print(f"         {c['id']:>16}  {c.get('type'):10} {name}" + (f"  @{c['username']}" if c.get("username") else ""))
     else:
-        show("..", "the bot has seen no chat yet: add it to your group/channel, post a message there, run this again")
+        if os.environ.get("COLLECTOR_TELEGRAM_ENABLED", "false").lower() in ("1", "true", "yes", "on"):
+            show("..", "no new updates: the collector reads them every pass, so the chat list is empty while it runs")
+        else:
+            show("..", "the bot has seen no chat yet: add it to your group/channel, post a message there, run this again")
 
 print("Alerts to Telegram")
 enabled = os.environ.get("ALERT_TELEGRAM_ENABLED", "false").lower() in ("1", "true", "yes", "on")
