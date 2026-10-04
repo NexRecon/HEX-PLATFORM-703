@@ -12,6 +12,7 @@ Rules
 watchlist          the IOC's threat context matches a watched threat
 critical-ioc       severity critical with confidence >= ALERT_CRITICAL_MIN_CONFIDENCE
 known-indicator    the IOC equals an indicator in the reference intel set (ti-indicators)
+telegram-ioc       an indicator posted in a Telegram group or channel the bot collects from
 collector-failure  a collector pass failed, or partly failed
 dead-letter        the pipeline refused to store something
 
@@ -54,6 +55,7 @@ NAMES = datamode.stores()          # lab or real data: never the same stores
 ALERT_INDEX = NAMES["alerts_index"]
 REFERENCE_INDEX = NAMES["reference_index"]
 RAW_BUCKET = NAMES["raw_bucket"]
+LAB = NAMES["mode"] == "lab"
 DEAD_LETTER_PREFIX = "dead-letter/"
 CONTEXT_FIELDS = ("threat_actor", "malware", "campaign")
 MAX_REJECTS_KEPT = 20
@@ -107,7 +109,7 @@ def ioc_alert(rule, severity, doc, message, created_at):
         "event_id": doc["event_id"],
         "threat_actor": _text(raw.get("threat_actor")), "malware": _text(raw.get("malware")),
         "status": "open", "created_at": created_at,
-        "tags": [t for t in raw.get("tags") or [] if isinstance(t, str)], "lab": True,
+        "tags": [t for t in raw.get("tags") or [] if isinstance(t, str)], "lab": LAB,
     }
 
 
@@ -138,6 +140,15 @@ def ioc_alerts(doc, *, watchlist, min_confidence, known, created_at):
         alerts.append(ioc_alert("known-indicator", "high", doc,
                                 f"matches a known indicator ({context or 'no context'}, "
                                 f"reference source {ref.get('source')}): {where}", created_at))
+
+    # every indicator from a Telegram group or channel: those chats are chosen by
+    # hand, so anything posted there is worth a look
+    if doc.get("collector") == "telegram":
+        chat = _text(raw.get("context_title")) or str(doc.get("source", "")).split(":", 1)[-1]
+        link = raw.get("source_ref")
+        alerts.append(ioc_alert("telegram-ioc", "high", doc,
+                                f"indicator posted in Telegram ({chat}): {where}"
+                                + (f" - {link}" if link else ""), created_at))
     return alerts
 
 
@@ -157,7 +168,7 @@ def run_alert(run, created_at):
         "matched_ioc": None, "ioc_type": None,
         "source": run.get("collector"), "collector": run.get("collector"), "event_id": None,
         "threat_actor": None, "malware": None,
-        "status": "open", "created_at": created_at, "tags": [], "lab": True,
+        "status": "open", "created_at": created_at, "tags": [], "lab": LAB,
     }
 
 
@@ -170,7 +181,7 @@ def dead_letter_alert(key, body, created_at):
     """
     base = {"matched_ioc": None, "ioc_type": None, "source": None, "collector": None,
             "event_id": None, "threat_actor": None, "malware": None,
-            "status": "open", "created_at": created_at, "tags": [], "lab": True,
+            "status": "open", "created_at": created_at, "tags": [], "lab": LAB,
             "rule": "dead-letter"}
     name = key.rsplit("/", 1)[-1].removesuffix(".json")
 

@@ -53,6 +53,7 @@ bot, webhook or mailbox.
 | `watchlist` | the IOC's threat context names a watched threat | high | MongoDB `ingest_events` |
 | `critical-ioc` | severity `critical` and confidence >= `ALERT_CRITICAL_MIN_CONFIDENCE` | critical | MongoDB `ingest_events` |
 | `known-indicator` | the IOC equals an indicator in the reference intel set | high | `ingest_events` + ES `ti-indicators` |
+| `telegram-ioc` | an indicator was posted in a Telegram group or channel the bot collects from | high | MongoDB `ingest_events` (collector `telegram`) |
 | `collector-failure` | a collector pass failed (medium) or partly failed (low) | medium / low | MongoDB `collector_runs` |
 | `dead-letter` | the pipeline refused to store something; high when Elasticsearch rejected a document MongoDB kept | medium / high | MinIO `raw-data/dead-letter/` |
 

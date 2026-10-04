@@ -89,6 +89,30 @@ class Ids(unittest.TestCase):
         self.assertEqual([a["alert_id"] for a in first], [a["alert_id"] for a in again])
 
 
+class TelegramIocs(unittest.TestCase):
+    CHAT = dict(collector="telegram", source="telegram:-1003929399075")
+
+    def test_every_indicator_from_telegram_raises_one(self):
+        doc = event("evil-test-domain.net", context_title="NIX",
+                    source_ref="https://t.me/c/3929399075/12", **self.CHAT)
+        (alert,) = ioc_alerts(doc, watchlist=WATCH, min_confidence=90, known={}, created_at="t")
+        self.assertEqual((alert["rule"], alert["severity"]), ("telegram-ioc", "high"))
+        self.assertIn("Telegram (NIX)", alert["message"])
+        self.assertIn("https://t.me/c/3929399075/12", alert["message"])
+
+    def test_without_a_title_the_chat_id_names_it(self):
+        doc = event("45.95.147.236", "ipv4", **self.CHAT)
+        (alert,) = ioc_alerts(doc, watchlist=WATCH, min_confidence=90, known={}, created_at="t")
+        self.assertIn("Telegram (-1003929399075)", alert["message"])
+
+    def test_other_collectors_raise_nothing(self):
+        self.assertEqual(rules(event("evil-test-domain.net", collector="rss", source="rss:x.example")), [])
+
+    def test_it_comes_on_top_of_the_other_rules(self):
+        doc = event(threat_actor="LAB-APT-01", malware="LAB-MALWARE-Xeno", **self.CHAT)
+        self.assertEqual(rules(doc), ["watchlist", "telegram-ioc"])
+
+
 class CollectorRuns(unittest.TestCase):
 
     def run_doc(self, status, **extra):
