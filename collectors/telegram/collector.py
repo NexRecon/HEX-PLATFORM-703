@@ -107,6 +107,11 @@ class TelegramCollector(Collector):
             })
         if highest > offset:
             self._save_offset(highest)
+        empty = sum(1 for r in records if not r["content"].strip())
+        if empty:
+            # counts only: the text itself never reaches a log
+            log.info("telegram: %d of %d message(s) had no text or caption (media, stickers, "
+                     "service messages); nothing to extract from them", empty, len(records))
         return records
 
     def derive(self, records):
