@@ -50,5 +50,41 @@ class ExtractIocs(unittest.TestCase):
         self.assertIn({"ioc_type": "ipv4", "value": "198.51.100.7"}, found)
 
 
+
+def values(text):
+    return [i["value"] for i in extract_iocs(text)]
+
+
+class ChatText(unittest.TestCase):
+    """What Telegram clients, Arabic ones especially, put around an indicator."""
+
+    def test_direction_marks_and_zero_width_characters_are_ignored(self):
+        for text in ("‏evil-test-domain.net", "‎evil-test-domain.net‎",
+                     "evil-test-domain​.net", "evil‍-test-domain.net﻿"):
+            self.assertEqual(values(text), ["evil-test-domain.net"], repr(text))
+
+    def test_lookalike_dots_are_dots(self):
+        for text in ("evil-test-domain．net", "evil-test-domain۔net",
+                     "evil-test-domain。net"):
+            self.assertEqual(values(text), ["evil-test-domain.net"], repr(text))
+
+    def test_an_arabic_word_touching_the_domain_does_not_cut_it(self):
+        self.assertEqual(values("اختبارevil-test-domain.net"),
+                         ["evil-test-domain.net"])
+        self.assertEqual(values("هذا مؤشر: 45.95.147.236للتجربة"),
+                         ["45.95.147.236"])
+
+
+class Tlds(unittest.TestCase):
+
+    def test_common_and_country_tlds_are_domains(self):
+        for d in ("login-update.site", "cdn-sync.online", "pay-check.shop", "mail-box.me",
+                  "c2-panel.ir", "invoice-portal.sa", "secure-files.de"):
+            self.assertEqual(values(f"seen at {d} today"), [d], d)
+
+    def test_file_names_are_not_domains(self):
+        self.assertEqual(values("run setup.py, then install.sh, see README.md and lib.so"), [])
+
+
 if __name__ == "__main__":
     unittest.main()
