@@ -18,6 +18,17 @@ API_HOST = "api.telegram.org"
 API_URL = "https://api.telegram.org/bot{token}/getUpdates?offset={offset}&limit={limit}&timeout=0"
 
 
+def text_shape(text, entity_types=None):
+    """What a message looks like, without what it says: for diagnosing extraction."""
+    punct = sorted({f"U+{ord(c):04X}" for c in text
+                    if not c.isalnum() and not c.isspace()})[:12]
+    return {"length": len(text),
+            "latin": sum(c.isascii() and c.isalpha() for c in text),
+            "arabic": sum("\u0600" <= c <= "\u06ff" for c in text),
+            "digits": sum(c.isdigit() for c in text),
+            "symbols": punct, "entities": entity_types or []}
+
+
 class TelegramCollector(Collector):
     name = "telegram"
     data_type = "TELEGRAM_MESSAGE"
@@ -96,11 +107,16 @@ class TelegramCollector(Collector):
             username = chat.get("username")
             message_url = (f"https://t.me/{username}/{message.get('message_id')}"
                            if username else None)
+            text = message.get("text") or message.get("caption") or ""
+            entities = message.get("entities") or message.get("caption_entities") or []
+            # a word made into a link carries its URL here, not in the text
+            hidden = [e["url"] for e in entities if e.get("type") == "text_link" and e.get("url")]
             records.append({
                 "id": f"{chat.get('id')}:{message.get('message_id')}",
                 "channel": channel,
                 "channel_title": chat.get("title", ""),
-                "content": message.get("text") or message.get("caption") or "",
+                "content": "\n".join([text] + hidden),
+                "entity_types": sorted({e.get("type", "") for e in entities}),
                 "date": message.get("date"),
                 "source": f"telegram:{channel}",
                 "message_url": message_url,
@@ -118,7 +134,11 @@ class TelegramCollector(Collector):
         iocs = []
         for record in records:
             seen = iso_timestamp(record.get("date"))    # Unix seconds from the Bot API
-            for ioc in extract_iocs(record.get("content", "")):
+            found = extract_iocs(record.get("content", ""))
+            if not found and record.get("content", "").strip():
+                log.info("telegram: message %s has text but no indicator; shape %s",
+                         record.get("id"), text_shape(record["content"], record.get("entity_types")))
+            for ioc in found:
                 iocs.append({**ioc, "source": record["source"],
                              **({"first_seen": seen} if seen else {}),
                              "context_title": record.get("channel_title"),

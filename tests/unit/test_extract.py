@@ -59,19 +59,19 @@ class ChatText(unittest.TestCase):
     """What Telegram clients, Arabic ones especially, put around an indicator."""
 
     def test_direction_marks_and_zero_width_characters_are_ignored(self):
-        for text in ("‏evil-test-domain.net", "‎evil-test-domain.net‎",
-                     "evil-test-domain​.net", "evil‍-test-domain.net﻿"):
+        for text in ("\u200fevil-test-domain.net", "\u200eevil-test-domain.net\u200e",
+                     "evil-test-domain\u200b.net", "evil\u200d-test-domain.net\ufeff"):
             self.assertEqual(values(text), ["evil-test-domain.net"], repr(text))
 
     def test_lookalike_dots_are_dots(self):
-        for text in ("evil-test-domain．net", "evil-test-domain۔net",
-                     "evil-test-domain。net"):
+        for text in ("evil-test-domain\uff0enet", "evil-test-domain\u06d4net",
+                     "evil-test-domain\u3002net"):
             self.assertEqual(values(text), ["evil-test-domain.net"], repr(text))
 
     def test_an_arabic_word_touching_the_domain_does_not_cut_it(self):
-        self.assertEqual(values("اختبارevil-test-domain.net"),
+        self.assertEqual(values("\u0627\u062e\u062a\u0628\u0627\u0631evil-test-domain.net"),
                          ["evil-test-domain.net"])
-        self.assertEqual(values("هذا مؤشر: 45.95.147.236للتجربة"),
+        self.assertEqual(values("\u0647\u0630\u0627 \u0645\u0624\u0634\u0631: 45.95.147.236\u0644\u0644\u062a\u062c\u0631\u0628\u0629"),
                          ["45.95.147.236"])
 
 

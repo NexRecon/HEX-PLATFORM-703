@@ -13,7 +13,7 @@ from collectors.framework import CollectorError, Fetcher
 from collectors.framework.runner import run_one
 from collectors.paste.collector import PasteCollector
 from collectors.rss.collector import RssCollector
-from collectors.telegram.collector import TelegramCollector
+from collectors.telegram.collector import TelegramCollector, text_shape
 from collectors.torbot.collector import TorBotCollector
 from tests import fixtures
 
@@ -140,6 +140,28 @@ class Telegram(unittest.TestCase):
         self.assertNotIn("content", stored[0])
         self.assertEqual(stored[0]["message_url"],
                          "https://t.me/lab_verify_channel/42")
+
+    def test_a_word_made_into_a_link_gives_its_url(self):
+        update = {"ok": True, "result": [{"update_id": 7, "message": {
+            "message_id": 5, "date": 1789970400,
+            "chat": {"id": -1001, "title": "NIX", "type": "supergroup"},
+            "text": "\u0627\u0646\u0638\u0631 \u0647\u0646\u0627",
+            "entities": [{"type": "text_link", "offset": 0, "length": 4,
+                          "url": "https://evil-test-domain.net/x"}]}}]}
+        collector = fixtures.telegram_without_state(TelegramCollector(
+            fixtures.collector_env(COLLECTOR_TELEGRAM_CHANNELS="-1001")))
+        with mock.patch.object(Fetcher, "get_json", return_value=update):
+            records = collector.fetch()
+        (_, iocs), = collector.derive(records)
+        self.assertEqual([i["value"] for i in iocs], ["https://evil-test-domain.net/x"])
+        self.assertEqual(records[0]["entity_types"], ["text_link"])
+
+    def test_the_shape_of_a_message_never_holds_its_words(self):
+        text = "\u0633\u0631\u064a evil-test-domain .net 2026"
+        shape = text_shape(text, ["bold"])
+        self.assertEqual((shape["arabic"], shape["digits"], shape["entities"]), (3, 4, ["bold"]))
+        for word in ("evil", "domain", "net", "\u0633\u0631\u064a"):
+            self.assertNotIn(word, str(shape))
 
     def test_channel_allowlist_is_required(self):
         env = fixtures.collector_env(COLLECTOR_TELEGRAM_CHANNELS="other_channel")
