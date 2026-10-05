@@ -8,8 +8,8 @@ from bson import ObjectId
 
 from alerting.alerter import (Elastic, Store, dead_letter_alert, ioc_alerts, parse_watchlist,
                               run_alert, run_pass)
-from alerting.notify import (EmailNotifier, NotifyError, SlackNotifier, TelegramNotifier,
-                             from_env)
+from alerting.notify import (ARABIC, EmailNotifier, NotifyError, SlackNotifier, TelegramNotifier,
+                             format_alert, from_env)
 from tests.fakes import FakeCollection, FakeMinio, stored_event
 
 NOW = datetime(2026, 9, 21, 12, 0, tzinfo=timezone.utc)
@@ -328,6 +328,40 @@ class Telegram(unittest.TestCase):
             with self.assertRaises(NotifyError) as ctx:
                 n.send([alert("critical")])
             self.assertNotIn(self.TOKEN, str(ctx.exception))
+
+
+class Arabic(unittest.TestCase):
+    IOC = {"alert_id": "a-1", "rule": "telegram-ioc", "severity": "high", "matched_ioc": "evil.net",
+           "ioc_type": "domain", "source": "telegram:-1003929399075", "message": "indicator posted"}
+
+    def test_an_ioc_alert_reads_in_arabic_and_keeps_the_value(self):
+        text = format_alert(self.IOC, "ar")
+        self.assertTrue(text.startswith("[%s] %s" % (ARABIC["severity"]["high"], ARABIC["rule"]["telegram-ioc"])))
+        self.assertIn("%s: evil.net" % ARABIC["label"]["value"], text)
+        self.assertIn("%s: %s" % (ARABIC["label"]["type"], ARABIC["type"]["domain"]), text)
+        self.assertNotIn("indicator posted", text)
+
+    def test_a_failure_keeps_its_reason(self):
+        failure = {"alert_id": "a-2", "rule": "collector-failure", "severity": "medium",
+                   "matched_ioc": None, "source": "rss", "message": "collector rss failed: timeout"}
+        self.assertIn("collector rss failed: timeout", format_alert(failure, "ar"))
+
+    def test_every_rule_and_severity_has_arabic_words(self):
+        for rule in ("watchlist", "critical-ioc", "known-indicator", "telegram-ioc",
+                     "collector-failure", "dead-letter"):
+            self.assertIn(rule, ARABIC["rule"])
+        self.assertEqual(set(ARABIC["severity"]), {"low", "medium", "high", "critical"})
+
+    def test_language_comes_from_the_environment(self):
+        (n,) = from_env({"ALERT_TELEGRAM_ENABLED": "true", "TELEGRAM_BOT_TOKEN": "1:x",
+                         "ALERT_TELEGRAM_CHAT_ID": "-1", "ALERT_LANGUAGE": "ar"})
+        http = FakeHttp()
+        n.session = http
+        n.send([dict(self.IOC)])
+        self.assertIn(ARABIC["rule"]["telegram-ioc"], http.sent[0]["text"])
+        with self.assertRaises(ValueError):
+            from_env({"ALERT_TELEGRAM_ENABLED": "true", "TELEGRAM_BOT_TOKEN": "1:x",
+                      "ALERT_TELEGRAM_CHAT_ID": "-1", "ALERT_LANGUAGE": "fr"})
 
 
 class Slack(unittest.TestCase):

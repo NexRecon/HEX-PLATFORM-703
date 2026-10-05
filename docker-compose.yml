@@ -340,6 +340,7 @@ services:
       - ALERT_CRITICAL_MIN_CONFIDENCE=${ALERT_CRITICAL_MIN_CONFIDENCE:-90}
       # --- delivery: each channel is off until its ALERT_*_ENABLED=true ---
       - ALERT_NOTIFY_MAX_PER_PASS=${ALERT_NOTIFY_MAX_PER_PASS:-10}
+      - ALERT_LANGUAGE=${ALERT_LANGUAGE:-en}          # en | ar: the words of delivered alerts
       - ALERT_TELEGRAM_ENABLED=${ALERT_TELEGRAM_ENABLED:-false}
       - ALERT_TELEGRAM_CHAT_ID=${ALERT_TELEGRAM_CHAT_ID:-}
       - ALERT_TELEGRAM_MIN_SEVERITY=${ALERT_TELEGRAM_MIN_SEVERITY:-high}

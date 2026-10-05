@@ -46,24 +46,69 @@ def _mask(text, *secrets):
     return text
 
 
-def format_alert(alert):
-    lines = [f"[{str(alert.get('severity', '')).upper()}] {alert.get('rule')}",
-             str(alert.get("message", ""))]
+# ALERT_LANGUAGE: the words of a delivered alert. Values (domains, URLs, ids) and
+# the stored alert itself are never translated.
+LANGUAGES = ("en", "ar")
+ARABIC = {
+    "severity": {"low": "منخفضة", "medium": "متوسطة", "high": "عالية", "critical": "حرجة"},
+    "rule": {
+        "watchlist": "تهديد من قائمة المراقبة",
+        "critical-ioc": "مؤشر حرج",
+        "known-indicator": "مؤشر معروف مسبقاً",
+        "telegram-ioc": "مؤشر نُشر في تيليجرام",
+        "collector-failure": "فشل في دورة جمع",
+        "dead-letter": "بيانات رفضها خط المعالجة",
+    },
+    "type": {"domain": "نطاق", "ipv4": "عنوان IP", "url": "رابط", "email": "بريد إلكتروني",
+             "sha256": "بصمة ملف SHA-256", "md5": "بصمة ملف MD5"},
+    "label": {"type": "النوع", "value": "القيمة", "source": "المصدر", "detail": "التفاصيل",
+              "alert": "المعرّف"},
+}
+
+
+def format_alert(alert, lang="en"):
+    if lang != "ar":
+        lines = [f"[{str(alert.get('severity', '')).upper()}] {alert.get('rule')}",
+                 str(alert.get("message", ""))]
+        if alert.get("source"):
+            lines.append(f"source: {alert['source']}")
+        lines.append(f"alert: {alert.get('alert_id')}")
+        return "\n".join(lines)
+
+    words, label = ARABIC, ARABIC["label"]
+    severity = words["severity"].get(alert.get("severity"), alert.get("severity"))
+    lines = [f"[{severity}] {words['rule'].get(alert.get('rule'), alert.get('rule'))}"]
+    if alert.get("matched_ioc"):
+        ioc_type = alert.get("ioc_type")
+        lines.append(f"{label['type']}: {words['type'].get(ioc_type, ioc_type)}")
+        lines.append(f"{label['value']}: {alert['matched_ioc']}")
+    else:
+        # failures carry their reason in the message; it stays as the system wrote it
+        lines.append(f"{label['detail']}: {alert.get('message', '')}")
     if alert.get("source"):
-        lines.append(f"source: {alert['source']}")
-    lines.append(f"alert: {alert.get('alert_id')}")
+        lines.append(f"{label['source']}: {alert['source']}")
+    lines.append(f"{label['alert']}: {alert.get('alert_id')}")
     return "\n".join(lines)
+
+
+def more_line(count, lang="en"):
+    if lang == "ar":
+        return f"+{count} تنبيه آخر في هذه الدورة - راجع لوحة التنبيهات في Kibana"
+    return f"+{count} more alert(s) this pass - see {DASHBOARD}"
 
 
 class Notifier:
     """What every channel shares: which alerts qualify, and the per-pass cap."""
     channel = "notifier"
 
-    def __init__(self, *, min_severity="high", max_per_pass=10):
+    def __init__(self, *, min_severity="high", max_per_pass=10, lang="en"):
         if min_severity not in SEVERITY_RANK:
             raise ValueError(f"{self.channel}: min_severity must be one of {', '.join(SEVERITY_RANK)}")
+        if lang not in LANGUAGES:
+            raise ValueError(f"ALERT_LANGUAGE must be one of {', '.join(LANGUAGES)}")
         self.min_rank = SEVERITY_RANK[min_severity]
         self.max_per_pass = max_per_pass
+        self.lang = lang
 
     def select(self, alerts):
         return [a for a in alerts if SEVERITY_RANK.get(a.get("severity"), 0) >= self.min_rank]
@@ -71,7 +116,8 @@ class Notifier:
     def blocks(self, alerts):
         """(texts for the alerts within the cap, how many were left out)."""
         chosen = self.select(alerts)
-        return [format_alert(a) for a in chosen[:self.max_per_pass]], max(0, len(chosen) - self.max_per_pass)
+        return ([format_alert(a, self.lang) for a in chosen[:self.max_per_pass]],
+                max(0, len(chosen) - self.max_per_pass))
 
     def send(self, alerts):
         """Deliver what qualifies; returns how many alerts were delivered."""
@@ -109,7 +155,7 @@ class TelegramNotifier(Notifier):
         for text in texts:
             self._post(text)
         if more:
-            self._post(f"+{more} more alert(s) this pass - see {DASHBOARD}")
+            self._post(more_line(more, self.lang))
         return len(texts)
 
 
@@ -130,7 +176,7 @@ class SlackNotifier(Notifier):
             return 0
         body = "\n\n".join(texts)
         if more:
-            body += f"\n\n+{more} more alert(s) this pass - see {DASHBOARD}"
+            body += "\n\n" + more_line(more, self.lang)
         try:
             resp = self.session.post(self.url, json={"text": body}, timeout=self.timeout)
         except requests.RequestException as e:
@@ -201,12 +247,16 @@ class EmailNotifier(Notifier):
         chosen = self.select(alerts)
         top = max(chosen, key=lambda a: SEVERITY_RANK.get(a.get("severity"), 0))
         msg = EmailMessage()
-        msg["Subject"] = (f"[TI Lab] {len(chosen)} new alert(s), "
-                          f"highest {str(top.get('severity')).upper()}")
+        if self.lang == "ar":
+            msg["Subject"] = (f"[TI Lab] {len(chosen)} تنبيه جديد، أعلاها "
+                              f"{ARABIC['severity'].get(top.get('severity'), top.get('severity'))}")
+        else:
+            msg["Subject"] = (f"[TI Lab] {len(chosen)} new alert(s), "
+                              f"highest {str(top.get('severity')).upper()}")
         msg["From"], msg["To"] = self.sender, ", ".join(self.recipients)
         body = "\n\n".join(texts)
         if more:
-            body += f"\n\n+{more} more alert(s) this pass - see {DASHBOARD}"
+            body += "\n\n" + more_line(more, self.lang)
         msg.set_content(body)
         return msg, len(texts)
 
@@ -240,6 +290,7 @@ def from_env(env):
     """The channels switched on in the environment; an incomplete one is an error."""
     notifiers = []
     cap = int(env.get("ALERT_NOTIFY_MAX_PER_PASS", "10"))
+    lang = (env.get("ALERT_LANGUAGE") or "en").strip().lower()
 
     if _on(env, "ALERT_TELEGRAM_ENABLED"):
         token = (env.get("TELEGRAM_BOT_TOKEN") or "").strip()
@@ -247,7 +298,7 @@ def from_env(env):
         if not token or not chat:
             raise ValueError("ALERT_TELEGRAM_ENABLED needs TELEGRAM_BOT_TOKEN and ALERT_TELEGRAM_CHAT_ID")
         notifiers.append(TelegramNotifier(
-            token, chat, max_per_pass=cap,
+            token, chat, max_per_pass=cap, lang=lang,
             min_severity=env.get("ALERT_TELEGRAM_MIN_SEVERITY", "high")))
 
     if _on(env, "ALERT_SLACK_ENABLED"):
@@ -255,7 +306,7 @@ def from_env(env):
         if not url.startswith("https://"):
             raise ValueError("ALERT_SLACK_ENABLED needs an https:// SLACK_WEBHOOK_URL")
         notifiers.append(SlackNotifier(
-            url, max_per_pass=cap, min_severity=env.get("ALERT_SLACK_MIN_SEVERITY", "high")))
+            url, max_per_pass=cap, lang=lang, min_severity=env.get("ALERT_SLACK_MIN_SEVERITY", "high")))
 
     if _on(env, "ALERT_EMAIL_ENABLED"):
         host = (env.get("SMTP_HOST") or "").strip()
@@ -268,6 +319,6 @@ def from_env(env):
             user=(env.get("SMTP_USER") or "").strip() or None,
             password=env.get("SMTP_PASSWORD") or None,
             proxy_url=env.get("HTTPS_PROXY") or os.environ.get("HTTPS_PROXY"),
-            max_per_pass=cap, min_severity=env.get("ALERT_EMAIL_MIN_SEVERITY", "high")))
+            max_per_pass=cap, lang=lang, min_severity=env.get("ALERT_EMAIL_MIN_SEVERITY", "high")))
 
     return notifiers
