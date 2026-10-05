@@ -1,0 +1,25 @@
+{
+  "_comment": "Monitored assets for risk_engine.py. Domains match subdomains automatically (example.com also matches vpn.corp.example.com). The .example / .test entries are the lab-safe ones used while LAB_MODE=true; replace the rest with the real company assets when you switch LAB_MODE off.",
+  "domains": [
+    "corp.example.com",
+    "acme.example",
+    "acmecorp.com"
+  ],
+  "ips": [
+    "203.0.113.10",
+    "192.0.2.44"
+  ],
+  "emails": [
+    "ceo@corp.example.com",
+    "ceo@acmecorp.com"
+  ],
+  "brands": [
+    "acme corp"
+  ],
+  "keywords": [
+    "acme internal"
+  ],
+  "cves": [
+    "CVE-2024-3400"
+  ]
+}

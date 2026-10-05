@@ -60,3 +60,7 @@ venv/
 # --- Wazuh generated TLS certs (private keys) + downloaded tool ---
 wazuh/single-node/config/wazuh_indexer_ssl_certs/
 wazuh/single-node/wazuh-certs-tool.sh
+
+# relay: command output may echo leaked content or tokens. Never committed.
+var/relay/
+var/
