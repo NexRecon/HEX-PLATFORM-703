@@ -16,7 +16,8 @@
 4.2.2.1
 4.2.2.2
 
-# large platforms, CDNs and references that security articles link to
+# large platforms, CDNs and references that security articles link to.
+# t.me is NOT here: a link to a Telegram channel (a leak channel, say) is intelligence.
 google.com
 googleapis.com
 gstatic.com
@@ -50,7 +51,6 @@ virustotal.com
 mitre.org
 nist.gov
 cisa.gov
-t.me
 telegram.org
 ahmia.fi
 torproject.org
