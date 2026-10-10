@@ -34,6 +34,23 @@ class Rss(unittest.TestCase):
     def test_reads_rss_and_atom(self):
         self.assertEqual(len(self.records), 4)
 
+    def test_a_post_already_delivered_is_not_sent_again(self):
+        store = {}
+
+        class Seen:
+            def find_one(self, q):
+                return store.get("doc")
+
+            def update_one(self, q, update, upsert=False):
+                store["doc"] = update["$set"]
+
+        collector = RssCollector(fixtures.collector_env())
+        collector._store = Seen()
+        collector.env = dict(collector.env, MONGO_URI="mongodb://unused")
+        first, _ = collect(collector)
+        again, _ = collect(collector)
+        self.assertEqual((len(first), len(again)), (4, 0))
+
     def test_real_data_keeps_the_link_not_the_text(self):
         real = RssCollector(dict(fixtures.collector_env(), DATA_MODE="real"))
         stored = real.prepare_for_storage(self.records)

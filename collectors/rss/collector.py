@@ -4,6 +4,10 @@ Parsed with the standard library, so the image needs no feed dependency. Feeds
 are listed explicitly in COLLECTOR_RSS_FEEDS; there is no discovery, and the
 hosts of those feeds form the egress allowlist, so a poisoned <link> cannot
 redirect collection somewhere else.
+
+A feed lists the same posts for days, so the collector remembers the posts it
+has delivered (collector_state in MongoDB, the last SEEN_KEEP per feed) and
+sends only new ones. Without MONGO_URI in its environment it sends everything.
 """
 import logging
 from urllib.parse import urlparse
@@ -16,6 +20,7 @@ log = logging.getLogger("collector.rss")
 
 # RSS 2.0 has no namespace; Atom does
 ATOM = "{http://www.w3.org/2005/Atom}"
+SEEN_KEEP = 500                  # per feed; feeds list far fewer posts than this
 
 
 class RssCollector(Collector):
@@ -29,6 +34,42 @@ class RssCollector(Collector):
                 "max_items": int(self.var("MAX_ITEMS", "50")),
                 "min_interval": float(self.var("MIN_REQUEST_INTERVAL", "3"))}
 
+    # posts already delivered ------------------------------------------------
+
+    def _seen_store(self):
+        uri = self.env.get("MONGO_URI")
+        if not uri:
+            return None
+        if getattr(self, "_store", None) is None:
+            from pymongo import MongoClient
+            self._store = MongoClient(uri, serverSelectionTimeoutMS=3000)[
+                datamode.stores(self.env)["mongo_db"]]["collector_state"]
+        return self._store
+
+    def _load_seen(self):
+        store = self._seen_store()
+        if store is None:
+            return {}
+        try:
+            # a list, not a map: feed URLs have dots, which MongoDB keys should not
+            doc = store.find_one({"collector": self.name}) or {}
+            return {f["feed"]: f["ids"] for f in doc.get("seen", [])}
+        except Exception as e:                       # noqa: BLE001 - dedup is an optimisation
+            log.warning("rss: seen posts unavailable, sending all: %s", e)
+            return {}
+
+    def _save_seen(self, seen):
+        store = self._seen_store()
+        if store is None:
+            return
+        try:
+            store.update_one({"collector": self.name},
+                             {"$set": {"collector": self.name,
+                                       "seen": [{"feed": f, "ids": ids} for f, ids in seen.items()]}},
+                             upsert=True)
+        except Exception as e:                       # noqa: BLE001
+            log.warning("rss: seen posts not saved: %s", e)
+
     def _fetcher(self):
         hosts = {urlparse(f).hostname for f in self.config["feeds"]}
         return Fetcher(allowed_hosts={h for h in hosts if h},
@@ -38,13 +79,24 @@ class RssCollector(Collector):
         if not self.config["feeds"]:
             raise CollectorError("COLLECTOR_RSS_FEEDS is empty - nothing to collect")
         fetcher = self._fetcher()
-        records = []
+        seen = self._load_seen()
+        records, skipped = [], 0
         for feed_url in self.config["feeds"]:
             try:
                 xml = fetcher.get(feed_url)
-                records.extend(self._parse(xml, feed_url))
+                items = self._parse(xml, feed_url)
             except Exception as e:                  # noqa: BLE001 - one bad feed is not fatal
                 self.source_failed(feed_url, e)
+                continue
+            known = set(seen.get(feed_url, []))
+            new = [i for i in items if (i["guid"] or i["link"]) not in known]
+            skipped += len(items) - len(new)
+            records.extend(new)
+            ids = [i["guid"] or i["link"] for i in new] + seen.get(feed_url, [])
+            seen[feed_url] = ids[:SEEN_KEEP]
+        if skipped:
+            log.info("rss: %d post(s) already delivered, %d new", skipped, len(records))
+        self._save_seen(seen)
         return records
 
     def _parse(self, xml_bytes, feed_url):
