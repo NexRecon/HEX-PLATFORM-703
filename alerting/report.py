@@ -14,6 +14,8 @@ from bson import ObjectId
 log = logging.getLogger("alerting.report")
 
 STATE_FIELD = "last_report_day"
+# the publisher passes every 5 minutes; three missed passes count as down
+MISP_TOLERANCE = timedelta(minutes=15)
 SOURCE_NAMES = {"telegram": "تيليجرام", "rss": "مدونات الأمن (RSS)", "ahmia": "Ahmia",
                 "torbot": "TorBot", "paste": "مواقع التسريبات", "mock": "البيانات الوهمية"}
 RULE_NAMES = {"telegram-ioc": "مؤشر من تيليجرام", "watchlist": "قائمة المراقبة",
@@ -31,6 +33,36 @@ def _count_objects(minio, bucket, prefix, since, now):
                 total += 1
         day += timedelta(days=1)
     return total
+
+
+def downtime(ok_times, prev_ok, since, now, tolerance=MISP_TOLERANCE, first_record=None):
+    """How long nothing reached MISP in [since, now), from the times of successful passes.
+
+    Returns {"known", "seconds", "longest": (start, end) or None, "from"}. With no
+    record before the window, counting starts at the first record in it, since
+    earlier silence may only mean the record did not exist yet.
+    """
+    if prev_ok is not None:
+        start = since
+    elif first_record is not None and first_record < now:
+        start = max(since, first_record)
+    else:
+        return {"known": False, "seconds": 0, "longest": None, "from": None}
+    points = [start] + sorted(t for t in ok_times if start <= t < now) + [now]
+    down, longest = 0, None
+    for a, b in zip(points, points[1:]):
+        if b - a > tolerance:
+            down += (b - a).total_seconds()
+            if longest is None or b - a > longest[1] - longest[0]:
+                longest = (a, b)
+    return {"known": True, "seconds": int(down), "longest": longest, "from": start}
+
+
+def _duration(seconds):
+    hours, minutes = int(seconds // 3600), int(seconds % 3600 // 60)
+    if hours and minutes:
+        return f"{hours} ساعة و{minutes} دقيقة"
+    return f"{hours} ساعة" if hours else f"{minutes} دقيقة"
 
 
 def gather(db, minio, es, *, bucket, alerts_index, now, hours=24):
@@ -65,6 +97,13 @@ def gather(db, minio, es, *, bucket, alerts_index, now, hours=24):
 
     publisher = db.publisher_state.find_one({"_id": "misp"}) or {}
     last_run = (publisher.get("last_run") or {}).get("at")
+    ok_times = [r["at"].replace(tzinfo=r["at"].tzinfo or now.tzinfo) for r in
+                db.publisher_runs.find({"ok": True, "at": {"$gte": since, "$lt": now}}, {"at": 1})]
+    prev = db.publisher_runs.find_one({"ok": True, "at": {"$lt": since}}, sort=[("at", -1)])
+    first = db.publisher_runs.find_one({}, sort=[("at", 1)])
+
+    def aware(doc):
+        return doc["at"].replace(tzinfo=doc["at"].tzinfo or now.tzinfo) if doc else None
     return {
         "since": since, "now": now, "sources": sources,
         "iocs": [(d.get("raw_data", {}).get("value"), d.get("collector")) for d in iocs],
@@ -72,6 +111,7 @@ def gather(db, minio, es, *, bucket, alerts_index, now, hours=24):
         "refused": _count_objects(minio, bucket, "dead-letter/nifi/", since, now),
         "alerts": alerts, "alerts_known": resp.status_code == 200,
         "misp_last_run": last_run, "misp_error": publisher.get("last_error"),
+        "misp_down": downtime(ok_times, aware(prev), since, now, first_record=aware(first)),
     }
 
 
@@ -94,6 +134,9 @@ def problems(facts):
         if age > timedelta(hours=1):
             found.append(f"MISP و OpenCTI: آخر إرسال قبل {int(age.total_seconds() // 3600)} ساعة، "
                          "غالباً متوقفان (لا يعملان تلقائياً بعد إعادة تشغيل الجهاز)")
+    down = facts.get("misp_down") or {}
+    if down.get("known") and down["seconds"] > MISP_TOLERANCE.total_seconds():
+        found.append(f"MISP و OpenCTI: لم يستقبلا شيئاً لمدة {_duration(down['seconds'])} خلال هذه الفترة")
     if facts["misp_error"] not in (None, "None", ""):
         found.append(f"MISP: {str(facts['misp_error'])[:120]}")
     if facts["refused"]:
@@ -140,6 +183,16 @@ def render(facts, *, utc_offset_hours=3, late=False):
     lines += ["", "التحليل (MISP ثم OpenCTI):",
               f"- آخر إرسال: {local(datetime.fromisoformat(last))}" if last
               else "- لم يُرسل شيء بعد"]
+    down = facts.get("misp_down") or {}
+    if not down.get("known"):
+        lines.append("- مدة التوقف: غير معروفة بعد (التسجيل بدأ للتو)")
+    elif down["seconds"] <= MISP_TOLERANCE.total_seconds():
+        lines.append("- لم يتوقف خلال هذه الفترة")
+    else:
+        a, b = down["longest"]
+        lines.append(f"- مدة التوقف: {_duration(down['seconds'])}، أطولها من {local(a)} إلى {local(b)}")
+    if down.get("known") and down["from"] > facts["since"]:
+        lines.append(f"  (محسوبة منذ بدء التسجيل {local(down['from'])})")
     return "\n".join(lines)
 
 

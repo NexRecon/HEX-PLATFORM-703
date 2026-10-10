@@ -206,11 +206,20 @@ class Misp:
 # ----------------------------------------------------------------- MongoDB
 
 class Store:
-    """ingest_events is read; publisher_state holds the watermark and last run."""
+    """ingest_events is read; publisher_state holds the watermark and last run;
+    publisher_runs keeps one record per pass for 30 days, which is how the daily
+    report tells how long MISP was not receiving."""
 
     def __init__(self, db):
         self.events = db["ingest_events"]
         self.state = db["publisher_state"]
+        self._db = db
+
+    def ensure_indexes(self):
+        self._db["publisher_runs"].create_index("at", expireAfterSeconds=30 * 86400)
+
+    def record_pass(self, ok, now, error=None):
+        self._db["publisher_runs"].insert_one({"at": now, "ok": ok, **({"error": str(error)[:300]} if error else {})})
 
     def watermark(self, backfill_hours, now):
         doc = self.state.find_one({"_id": STATE_ID}) or {}
@@ -288,11 +297,16 @@ def main(argv=None):
     interval = int(env.get("MISP_PUBLISH_INTERVAL_SECONDS", "300"))
     backfill = float(env.get("MISP_PUBLISH_BACKFILL_HOURS", "1"))
     batch = int(env.get("MISP_PUBLISH_BATCH", "2000"))
+    try:
+        store.ensure_indexes()
+    except PyMongoError as e:
+        log.warning("publisher_runs index not created: %s", e)
 
     while True:
         ok = True
         try:
             s = publish_once(store, misp, backfill_hours=backfill, batch=batch)
+            store.record_pass(True, datetime.now(timezone.utc))
             log.info("pending=%d added=%d duplicates=%d rejected=%d events_created=%d",
                      s["pending"], s["added"], s["duplicates"], s["rejected"], s["events_created"])
             for r in s["rejects"][:3]:
@@ -302,6 +316,7 @@ def main(argv=None):
             log.warning("nothing published, will retry: %s", e)
             try:
                 store.failed(e, datetime.now(timezone.utc))
+                store.record_pass(False, datetime.now(timezone.utc), e)
             except PyMongoError:
                 pass                    # MongoDB itself is what failed
         if args.once:

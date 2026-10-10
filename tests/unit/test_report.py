@@ -81,6 +81,49 @@ class Render(unittest.TestCase):
         self.assertLess(text.index(report.problems(f)[0]), text.index(report.SOURCE_NAMES["rss"] + ":"))
 
 
+def every(minutes, start, end):
+    t, out = start, []
+    while t < end:
+        out.append(t)
+        t += timedelta(minutes=minutes)
+    return out
+
+
+class Downtime(unittest.TestCase):
+    SINCE = NOW - timedelta(hours=24)
+
+    def test_passes_every_five_minutes_mean_no_downtime(self):
+        d = report.downtime(every(5, self.SINCE, NOW), self.SINCE - timedelta(minutes=2), self.SINCE, NOW)
+        self.assertEqual((d["known"], d["seconds"], d["longest"]), (True, 0, None))
+
+    def test_a_gap_counts_in_full_and_the_longest_is_named(self):
+        gap_start, gap_end = NOW - timedelta(hours=10), NOW - timedelta(hours=2)
+        times = every(5, self.SINCE, gap_start) + every(5, gap_end, NOW)
+        d = report.downtime(times, self.SINCE, self.SINCE, NOW)
+        self.assertEqual(d["seconds"] // 3600, 8)
+        self.assertEqual(d["longest"][1], gap_end)
+
+    def test_an_outage_still_going_runs_to_now(self):
+        times = every(5, self.SINCE, NOW - timedelta(hours=3))
+        d = report.downtime(times, self.SINCE, self.SINCE, NOW)
+        self.assertEqual(d["longest"][1], NOW)
+        self.assertGreaterEqual(d["seconds"], 3 * 3600)
+
+    def test_without_any_record_it_is_unknown(self):
+        self.assertFalse(report.downtime([], None, self.SINCE, NOW)["known"])
+
+    def test_counting_starts_at_the_first_record(self):
+        first = NOW - timedelta(hours=1)
+        d = report.downtime(every(5, first, NOW), None, self.SINCE, NOW, first_record=first)
+        self.assertEqual((d["seconds"], d["from"]), (0, first))
+
+    def test_downtime_is_reported_as_a_problem_and_in_the_text(self):
+        down = report.downtime([], self.SINCE, self.SINCE, NOW)
+        f = facts(misp_down=down)
+        self.assertTrue(any("24" in p for p in report.problems(f)))
+        self.assertIn(report._duration(down["seconds"]), report.render(f))
+
+
 class FakeChannel:
     def __init__(self, channel, fail=False):
         self.channel, self.fail, self.sent = channel, fail, []
