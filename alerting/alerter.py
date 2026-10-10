@@ -42,6 +42,7 @@ from pymongo import MongoClient
 from pymongo.errors import PyMongoError
 
 from alerting import notify as notify_mod
+from alerting import report as report_mod
 from ingestion import datamode
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
@@ -385,11 +386,13 @@ def run_pass(store, es, minio, *, watchlist, min_confidence, backfill_hours=1, b
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="alerting.alerter")
     ap.add_argument("--once", action="store_true", help="one pass, then exit")
+    ap.add_argument("--report", action="store_true",
+                    help="send the daily report now (last 24 hours), then exit")
     args = ap.parse_args(argv)
 
     env = os.environ
-    store = Store(MongoClient(env["MONGO_URI"], serverSelectionTimeoutMS=5000)[
-        NAMES["mongo_db"]])
+    db = MongoClient(env["MONGO_URI"], serverSelectionTimeoutMS=5000)[NAMES["mongo_db"]]
+    store = Store(db)
     es = Elastic(env.get("ES_URL", "http://elasticsearch:9200"), env["ES_USER"], env["ES_PASSWORD"])
     minio = Minio(env.get("MINIO_ENDPOINT", "minio:9000"), access_key=env["MINIO_ROOT_USER"],
                   secret_key=env["MINIO_ROOT_PASSWORD"], secure=False)
@@ -399,6 +402,20 @@ def main(argv=None):
                    batch=int(env.get("ALERT_BATCH", "2000")))
     options["notifiers"] = notify_mod.from_env(env)
     interval = int(env.get("ALERT_INTERVAL_SECONDS", "60"))
+    report_hour = int(env.get("ALERT_DAILY_REPORT_HOUR", "6"))          # UTC
+    utc_offset = float(env.get("ALERT_REPORT_UTC_OFFSET", "3"))
+
+    def daily_report(late=False):
+        now = datetime.now(timezone.utc)
+        facts = report_mod.gather(db, minio, es, bucket=RAW_BUCKET, alerts_index=ALERT_INDEX, now=now)
+        return report_mod.send(options["notifiers"],
+                               report_mod.render(facts, utc_offset_hours=utc_offset, late=late))
+
+    if args.report:
+        if not options["notifiers"]:
+            log.warning("no delivery channel is on: nothing to send the report to")
+            return 1
+        return 1 if daily_report() else 0
     log.info("watchlist=%s min_confidence=%d delivery=%s", options["watchlist"],
              options["min_confidence"],
              ",".join(n.channel for n in options["notifiers"]) or "off")
@@ -414,6 +431,18 @@ def main(argv=None):
             log.warning("pass skipped, will retry: %s", e)
         if args.once:
             return 1 if s["errors"] else 0
+        if options["notifiers"]:
+            try:
+                state = db.alerter_state.find_one({"_id": STATE_ID})
+                send_now, late = report_mod.due(state, datetime.now(timezone.utc), report_hour)
+                if send_now and not daily_report(late):
+                    db.alerter_state.update_one(
+                        {"_id": STATE_ID},
+                        {"$set": {report_mod.STATE_FIELD: datetime.now(timezone.utc).strftime("%Y-%m-%d")}},
+                        upsert=True)
+                    log.info("daily report sent%s", " (late)" if late else "")
+            except (PyMongoError, AlertError, S3Error, OSError, urllib3.exceptions.HTTPError) as e:
+                log.warning("daily report not built, will retry next pass: %s", e)
         time.sleep(interval)
 
 

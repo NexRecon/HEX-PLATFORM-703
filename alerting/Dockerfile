@@ -11,7 +11,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
 # the store names only; not the rest of the ingestion package
 RUN mkdir -p /app/ingestion && touch /app/ingestion/__init__.py
 COPY ingestion/datamode.py /app/ingestion/
-COPY alerting/__init__.py alerting/alerter.py alerting/notify.py /app/alerting/
+COPY alerting/__init__.py alerting/alerter.py alerting/notify.py alerting/report.py /app/alerting/
 ENV PYTHONUNBUFFERED=1 PYTHONPATH=/app
 USER alerter
 CMD ["python", "-m", "alerting.alerter"]

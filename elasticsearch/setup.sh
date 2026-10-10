@@ -27,11 +27,12 @@ echo 'roles'
 put /_security/role/ti_nifi_writer '{
   "cluster": ["monitor"],
   "indices": [{"names": ["ti-observables*", "ti-real-observables*"], "privileges": ["index", "auto_configure"]}]}'
-# the alerter reads the reference set and adds alerts; it cannot change one
+# the alerter reads the reference set and adds alerts; it cannot change one.
+# It reads alerts back only to count them for the daily report.
 put /_security/role/ti_alerter '{
   "indices": [
     {"names": ["ti-indicators*", "ti-real-indicators*"], "privileges": ["read"]},
-    {"names": ["ti-alerts*", "ti-real-alerts*"], "privileges": ["create_doc", "auto_configure"]}]}'
+    {"names": ["ti-alerts*", "ti-real-alerts*"], "privileges": ["create_doc", "auto_configure", "read"]}]}'
 
 echo 'service users'
 put /_security/user/nifi_writer "{\"password\":\"${NIFI_ES_PASSWORD}\",\"roles\":[\"ti_nifi_writer\"],\"full_name\":\"NiFi ingestion flow\"}"

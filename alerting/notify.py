@@ -123,6 +123,10 @@ class Notifier:
         """Deliver what qualifies; returns how many alerts were delivered."""
         raise NotImplementedError
 
+    def send_report(self, text):
+        """Deliver a report as it is, whatever the severity threshold."""
+        raise NotImplementedError
+
 
 # ------------------------------------------------------------------ Telegram
 
@@ -158,6 +162,9 @@ class TelegramNotifier(Notifier):
             self._post(more_line(more, self.lang))
         return len(texts)
 
+    def send_report(self, text):
+        self._post(text)
+
 
 # ------------------------------------------------------------------ Slack
 
@@ -185,6 +192,14 @@ class SlackNotifier(Notifier):
         if resp.status_code != 200:
             raise NotifyError(f"Slack webhook: HTTP {resp.status_code}: {resp.text[:200]}")
         return len(texts)
+
+    def send_report(self, text):
+        try:
+            resp = self.session.post(self.url, json={"text": text}, timeout=self.timeout)
+        except requests.RequestException as e:
+            raise NotifyError(_mask(e, self.url)) from None
+        if resp.status_code != 200:
+            raise NotifyError(f"Slack webhook: HTTP {resp.status_code}: {resp.text[:200]}")
 
 
 # ------------------------------------------------------------------ email
@@ -264,6 +279,17 @@ class EmailNotifier(Notifier):
         msg, count = self.message(alerts)
         if msg is None:
             return 0
+        self._deliver(msg)
+        return count
+
+    def send_report(self, text):
+        msg = EmailMessage()
+        msg["Subject"] = text.split("\n", 1)[0]
+        msg["From"], msg["To"] = self.sender, ", ".join(self.recipients)
+        msg.set_content(text)
+        self._deliver(msg)
+
+    def _deliver(self, msg):
         plain, implicit_tls = self.smtp_classes
         cls = implicit_tls if self.port == 465 else plain
         cls.proxy_url = self.proxy_url
@@ -281,7 +307,6 @@ class EmailNotifier(Notifier):
                 smtp.send_message(msg)
         except (smtplib.SMTPException, OSError) as e:
             raise NotifyError(_mask(f"SMTP {self.host}:{self.port}: {e}", self.password)) from None
-        return count
 
 
 # ------------------------------------------------------------------ config

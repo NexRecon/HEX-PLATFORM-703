@@ -341,6 +341,9 @@ services:
       # --- delivery: each channel is off until its ALERT_*_ENABLED=true ---
       - ALERT_NOTIFY_MAX_PER_PASS=${ALERT_NOTIFY_MAX_PER_PASS:-10}
       - ALERT_LANGUAGE=${ALERT_LANGUAGE:-en}          # en | ar: the words of delivered alerts
+      # daily report to the same channels: hour in UTC, and the offset its times are shown in
+      - ALERT_DAILY_REPORT_HOUR=${ALERT_DAILY_REPORT_HOUR:-6}
+      - ALERT_REPORT_UTC_OFFSET=${ALERT_REPORT_UTC_OFFSET:-3}
       - ALERT_TELEGRAM_ENABLED=${ALERT_TELEGRAM_ENABLED:-false}
       - ALERT_TELEGRAM_CHAT_ID=${ALERT_TELEGRAM_CHAT_ID:-}
       - ALERT_TELEGRAM_MIN_SEVERITY=${ALERT_TELEGRAM_MIN_SEVERITY:-high}
