@@ -29,6 +29,8 @@ flowchart LR
     TOR[TorBot ⛔]
     AH[Ahmia ⛔]
     RSS[RSS/Feeds ⛔]
+    PB[Paste/Leak ⛔]
+    TG[Telegram ⛔]
   end
   subgraph PROC[2 · Processing]
     NIFI[Apache NiFi]
@@ -109,7 +111,37 @@ After a host reboot only `core` comes back by itself. Details: [docs/deployment.
 
 ## 8. Data Flow
 
-`Mock → MinIO(raw) → NiFi(parse→normalize→validate→IOC→dedup→enrich) → ES + Mongo + MinIO(normalized) → MISP → OpenCTI → Kibana/Wazuh`
+```
+collector -> ingestion gateway -> MinIO raw-data -> NiFi -> Elasticsearch + MongoDB
+                                                      |                       |
+                                                      +-> dead-letter/        +-> MISP -> OpenCTI -> Kibana / Wazuh
+                                                      +-> parked/
+```
+
+All six collectors — mock, RSS, Ahmia, TorBot, Paste/Leak and Telegram — are
+implemented behind one contract in [collectors/README.md](collectors/README.md).
+Every source except `mock` is **disabled** until `COLLECTOR_<NAME>_ENABLED=true`
+and its source list is filled in; `.onion` retrieval additionally needs
+`docker compose --profile tor`. Even then nothing is fetched in Phase 1: the
+`collection` network has no route to the internet, and adding one is a Phase 2
+decision (see [No route out in Phase 1](collectors/README.md#no-route-out-in-phase-1)).
+
+The collectors hand their output to the ingestion layer, which wraps it in an
+event envelope (raw record kept verbatim) and writes it to MinIO. NiFi lists
+that bucket, validates, routes by `data_type`, deduplicates on a deterministic
+`event_id` and stores the result. Failures go to `dead-letter/` and are
+replayable. See [ingestion/README.md](ingestion/README.md).
+
+Deploy or rebuild the NiFi flow with:
+
+```powershell
+.\scripts\nifi_deploy.ps1
+```
+
+Run the tests with `.\scripts\test.ps1`; `-E2E` adds a run through the live
+pipeline. `.\scripts\ci.ps1` runs every check CI runs: compose and script
+syntax, the unit tests, the Wazuh rules, and a build and Trivy scan of the
+lab's images. See [tests/README.md](tests/README.md).
 
 ## 9. Dashboards
 
@@ -122,10 +154,45 @@ After a host reboot only `core` comes back by itself. Details: [docs/deployment.
 | MISP | https://127.0.0.1:8443 |
 | Wazuh | https://127.0.0.1:8444 |
 
+Kibana has three dashboards, built by `.\scripts\build_dashboard.ps1`:
+
+- **TI Lab · Live Pipeline** (`ti-observables`): what the collectors deliver
+  through NiFi. It covers type, severity, collector, source, threat actor,
+  malware, MITRE technique, a first-seen timeline and the top values.
+  http://127.0.0.1:5601/app/dashboards#/view/ti-live-dashboard
+- **TI Lab · Alerts** (`ti-alerts`): what the alerter raised, by rule, severity
+  and time, and the latest alerts as a list. See [alerting/README.md](alerting/README.md).
+  http://127.0.0.1:5601/app/dashboards#/view/ti-alerts-dashboard
+- **TI Lab · Threat Indicators** (`ti-indicators`): the fixed reference set
+  written by `.\scripts\seed_data.ps1`.
+
+Severity, actor, malware and MITRE come from the record itself. Only the mock
+collector's records carry them, so IOCs from the real sources appear in the type,
+source and collector panels only.
+
+The Wazuh dashboard watches the lab itself: containers that start unexpectedly,
+fail or run out of memory, the Tor proxy starting, and changes to `.env`,
+compose files and scripts. Filter on `rule.groups: osint_lab`. See
+[wazuh/README.md](wazuh/README.md).
+
 ## 10. Threat Intelligence Workflow
 
 Threat Actor → Campaign → Malware → Infrastructure → Indicator → Attack Pattern (ATT&CK).
 Worked example is seeded in STEP 7. See [docs/architecture.md](docs/architecture.md).
+
+### Pipeline → MISP
+
+`misp-publisher` runs with the `misp` profile. Every 5 minutes it takes the IOCs
+that NiFi has stored and that passed the safety gate, and publishes them to MISP
+as one event per source and day. A record's threat names (`threat_actor`,
+`malware`, `campaign`) become attribute tags, which the connector below uses to
+link each indicator to the matching OpenCTI entities. Details and limits are in
+[misp/README.md](misp/README.md).
+
+Verified run: 414 pipeline IOCs became 11 MISP events and then 456 OpenCTI
+indicators, as many as MISP had attributes. An indicator tagged `LAB-APT-01` and
+`LAB-MALWARE-Xeno` got `indicates` relationships to the seeded intrusion set and
+malware.
 
 ### MISP → OpenCTI sync
 
@@ -172,6 +239,13 @@ See [docs/security.md](docs/security.md).
 
 Reverse proxy + central auth + RBAC + TLS + remote collectors + centralized
 logging + CI/CD + secrets management + VPS/VPN/HA. Design only; not implemented.
+
+The design is in [docs/team-deployment.md](docs/team-deployment.md). It starts
+with the decisions only the owner can make (real data, hosting, VPN, identity
+provider, MinIO's replacement), then covers each part, the upgrades that come
+first (MinIO is out of support; OpenCTI, RabbitMQ, NiFi and Elasticsearch/Kibana
+were upgraded, to 7.260921.0, 4.3, 2.12.0 and 8.19.22)
+and the order of work.
 
 ---
 

@@ -1,5 +1,5 @@
 # start.ps1 - start a lab stack.
-# Usage: .\scripts\start.ps1 [core|ti|misp|wazuh]
+# Usage: .\scripts\start.ps1 [core|ti|misp|wazuh|seaweed]
 #   core   Elasticsearch, Kibana, MongoDB, MinIO, Redis, NiFi, mock collector
 #   ti     core + OpenCTI (worker, RabbitMQ)
 #   misp   core + MISP (MariaDB, Valkey)
@@ -13,6 +13,7 @@
 # that state: it would delete OpenCTI, RabbitMQ, MISP, the pipeline and the
 # connector. Use this script instead, which always passes the right files.
 #   wazuh  Wazuh indexer, manager, dashboard (stops OpenCTI and MISP first to free RAM)
+#   seaweed run the isolated D5 SeaweedFS S3 compatibility smoke test
 # On a 16 GB host, run core plus ONE heavy stack at a time. `sync` is the
 # exception: it needs MISP and OpenCTI together, so stop Wazuh before it.
 param([string]$Stack = "core", [switch]$NoBuild)
@@ -33,7 +34,8 @@ switch ($Stack) {
   "sync" { $files = @("-f", "docker-compose.yml", "-f", "compose/docker-compose.ti.yml", "-f", "compose/docker-compose.misp.yml", "-f", "compose/docker-compose.sync.yml"); $others = '^wazuh-lab-' }
   "full" { $files = @("-f", "docker-compose.yml", "-f", "compose/docker-compose.ti.yml", "-f", "compose/docker-compose.pipeline.yml", "-f", "compose/docker-compose.connector.yml"); $others = '^(osint-lab-misp-core-1|wazuh-lab-)' }
   "leak" { $files = @("-f", "docker-compose.yml", "-f", "compose/docker-compose.ti.yml", "-f", "compose/docker-compose.pipeline.yml", "-f", "compose/docker-compose.connector.yml", "-f", "compose/docker-compose.leakradar.yml"); $others = '^(osint-lab-misp-core-1|wazuh-lab-)' }
-  default { Write-Host "Unknown stack '$Stack' (use core|ti|misp|sync|full|leak|wazuh)" -ForegroundColor Red; exit 1 }
+  "seaweed" { & (Join-Path $root "scripts\seaweed_smoke.ps1"); exit $LASTEXITCODE }
+  default { Write-Host "Unknown stack '$Stack' (use core|ti|misp|sync|full|leak|wazuh|seaweed)" -ForegroundColor Red; exit 1 }
 }
 
 # Keep the explicitly installed UI overlay on later full/leak starts.

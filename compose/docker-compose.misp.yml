@@ -76,6 +76,16 @@ services:
     mem_limit: 3g
     ports:
       - "${BIND_ADDR}:${MISP_PORT}:443"
+    # MISP needs a minute or two after the container starts; without a health
+    # check, anything that waits for it only waits for the container (on
+    # 2026-09-22 the connector started 2 s before MISP and exited).
+    # /users/heartbeat answers 200 once MISP serves requests, without a login.
+    healthcheck:
+      test: ["CMD", "curl", "-fks", "-o", "/dev/null", "https://localhost/users/heartbeat"]
+      interval: 20s
+      timeout: 10s
+      retries: 15
+      start_period: 120s
     depends_on:
       misp-db:    { condition: service_healthy }
       misp-redis: { condition: service_healthy }
@@ -86,4 +96,31 @@ services:
       - misp_ssl:/etc/nginx/certs
       - misp_gnupg:/var/www/MISP/.gnupg
     networks: [misp, frontend]
+    restart: "no"    # heavy profile: no auto-start after host reboot
+
+  # Pipeline IOCs -> MISP (misp/publisher.py). Reads MongoDB ingest_events,
+  # which only holds IOCs that passed the NiFi lab-safety gate, and writes one
+  # MISP event per source and day; the MISP -> OpenCTI connector (sync profile)
+  # takes it from there. It lives in this profile so it only runs when MISP
+  # does, and resumes from its watermark in MongoDB `publisher_state`.
+  misp-publisher:
+    build:
+      context: .
+      dockerfile: misp/Dockerfile.publisher
+    image: osint-misp-publisher:latest
+    init: true                     # stops on SIGTERM instead of being killed (exit 137)
+    environment:
+      - MISP_URL=https://misp-core
+      - MISP_KEY=${MISP_ADMIN_KEY}
+      - MISP_VERIFY_TLS=false          # self-signed lab certificate, internal network
+      - MONGO_URI=mongodb://${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}@mongodb:27017
+      - MONGO_DB=${MONGO_DB}
+      - DATA_MODE=${DATA_MODE:-lab}
+      - DEFAULT_TLP=${DEFAULT_TLP:-TLP:AMBER}
+      - MISP_PUBLISH_INTERVAL_SECONDS=${MISP_PUBLISH_INTERVAL_SECONDS:-300}
+      - MISP_PUBLISH_BACKFILL_HOURS=${MISP_PUBLISH_BACKFILL_HOURS:-1}
+    mem_limit: 128m
+    depends_on:
+      misp-core: { condition: service_healthy }
+    networks: [misp, backend]          # MISP and MongoDB only; no route out
     restart: "no"    # heavy profile: no auto-start after host reboot

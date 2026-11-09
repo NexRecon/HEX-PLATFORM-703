@@ -12,6 +12,10 @@
         "matched_ioc":  { "type": "keyword" },
         "ioc_type":     { "type": "keyword" },
         "source":       { "type": "keyword" },
+        "collector":    { "type": "keyword" },
+        "event_id":     { "type": "keyword" },
+        "threat_actor": { "type": "keyword" },
+        "malware":      { "type": "keyword" },
         "status":       { "type": "keyword" },
         "created_at":   { "type": "date" },
         "tags":         { "type": "keyword" },
@@ -19,5 +23,5 @@
       }
     }
   },
-  "_meta": { "description": "Synthetic alerts (LAB only)", "lab": true }
+  "_meta": { "description": "Alerts raised by alerting/alerter.py (LAB only). event_id links an alert to its ti-observables document and ingest_events envelope.", "lab": true }
 }

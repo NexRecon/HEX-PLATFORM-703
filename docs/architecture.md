@@ -6,7 +6,7 @@
 2. **Processing** — Apache NiFi: parse → normalize → validate → IOC extract → deduplicate → enrich → route.
 3. **Storage** — Elasticsearch (search/analytics), MongoDB (documents/state), MinIO (blobs/raw).
 4. **Threat Intelligence** — OpenCTI (graph, relationships, ATT&CK), MISP (IOC sharing).
-5. **Monitoring / Visualization** — Kibana (TI dashboards), Wazuh (Lab security monitoring).
+5. **Monitoring / Visualization** — Kibana (TI dashboards), the alerter (rules → `ti-alerts`), Wazuh (the lab itself: container starts, failures, out-of-memory kills and configuration changes; see [wazuh/README.md](../wazuh/README.md)).
 6. **Deployment** — Docker Compose, WSL2 backend, loopback-only, TLS-ready.
 
 ## Storage responsibility (no duplication)
@@ -29,18 +29,31 @@ flowchart TD
   NIFI --> ESI[ES: ti-indicators]
   NIFI --> MGO[Mongo: state/dedup]
   NIFI --> NORM[MinIO: normalized-data]
-  NIFI --> MISP[MISP events]
+  MGO --> PUB[misp-publisher]
+  PUB --> MISP[MISP events]
   MISP --> OCTI[OpenCTI]
   ESI --> KB[Kibana]
   OCTI --> KB
+  MGO --> ALR[alerter]
+  RAW -. dead letters .-> ALR
+  ALR --> ESA[ES: ti-alerts]
+  ESA --> KB
 ```
+
+The alerter reads what was stored (IOCs, collector runs, dead letters) and
+writes one alert per rule match to `ti-alerts`. Details are in
+[alerting/README.md](../alerting/README.md).
 
 ## Why MISP → OpenCTI (not ES → OpenCTI)
 
 OpenCTI is the **aggregation hub**: it ingests from MISP via the official MISP
 connector and maps to STIX2 + ATT&CK. Elasticsearch is OpenCTI's internal index,
-not an input source. So NiFi writes IOCs to **MISP** (and to ES for Kibana), and
+not an input source. So the pipeline writes IOCs to **MISP** (and to ES for Kibana), and
 OpenCTI **pulls** from MISP. This keeps provenance and STIX modeling correct.
+
+The write to MISP is done by `misp-publisher`, which reads the IOCs NiFi stored
+in MongoDB, not by a NiFi step. MISP only runs on demand, and a NiFi step would
+back up the whole flow while MISP is down. See [misp/README.md](../misp/README.md).
 
 ## Threat model example (seeded in STEP 7)
 
@@ -58,3 +71,4 @@ flowchart LR
 - `frontend` — UI containers, published on `127.0.0.1` only.
 - `backend` — `internal: true`; ES/Mongo/Redis/RabbitMQ, no host ports.
 - `collection` — `internal: true`; collectors reach storage, not the UIs.
+- `misp` — `internal: true`; MISP, its database and cache, and `misp-publisher`.

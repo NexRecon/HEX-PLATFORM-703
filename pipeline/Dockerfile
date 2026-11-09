@@ -1,6 +1,7 @@
 # Seeder / reference-pipeline image.
 # Build from project root:  docker build -t osint-seeder -f pipeline/Dockerfile .
-FROM python:3.12-slim
+# Pinned by digest, so a rebuild is the same image; scripts/ci.ps1 -Stage images says when to move it.
+FROM python:3.12-slim@sha256:2f17fc044b579bab302c2e8054d3a686e2cb9a83de48e70534b94cd8ebbe06a9
 WORKDIR /app
 COPY pipeline/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt

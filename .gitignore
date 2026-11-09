@@ -34,6 +34,12 @@ backups/
 # --- Synthetic runtime output (keep generators, ignore generated) ---
 data/synthetic/generated/
 
+# --- Local editor/agent settings (not this project's) ---
+.claude/
+
+# --- CI output (scripts/ci.ps1 -OutDir) ---
+ci-out/
+
 # --- Logs ---
 *.log
 logs/

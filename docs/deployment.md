@@ -21,15 +21,16 @@ On 16 GB, run **core plus one heavy stack** at a time.
 
 | Stack | Containers | RAM (idle, measured) | Start | Stop |
 |---|---|---|---|---|
-| core | Elasticsearch, Kibana, MongoDB, MinIO, Redis, NiFi, mock collector | ~3.9 GB | `.\scripts\start.ps1 core` | `.\scripts\stop.ps1 core` |
+| core | Elasticsearch, Kibana, MongoDB, MinIO, Redis, NiFi, collectors, alerter (~30 MB) | ~3.9 GB | `.\scripts\start.ps1 core` | `.\scripts\stop.ps1 core` |
 | ti | OpenCTI, worker, RabbitMQ (reuses core Elasticsearch, Redis, MinIO) | ~0.7 GB, more during first boot | `.\scripts\start.ps1 ti` | `.\scripts\stop.ps1 ti` |
-| misp | MISP core, MariaDB, Valkey | ~0.7 GB, more during first boot | `.\scripts\start.ps1 misp` | `.\scripts\stop.ps1 misp` |
-| wazuh | Wazuh indexer, manager, dashboard (`wazuh/single-node`, compose project `wazuh-lab`) | ~2.0 GB | `.\scripts\start.ps1 wazuh` | `.\scripts\stop.ps1 wazuh` |
+| misp | MISP core, MariaDB, Valkey, misp-publisher (pipeline IOCs -> MISP, ~35 MB) | ~0.7 GB, more during first boot | `.\scripts\start.ps1 misp` | `.\scripts\stop.ps1 misp` |
+| wazuh | Wazuh 4.14.8 indexer, manager, dashboard, the lab agent and its Docker-events proxy (`wazuh/single-node`, compose project `wazuh-lab`) | ~2.4 GB | `.\scripts\start.ps1 wazuh` | `.\scripts\stop.ps1 wazuh` |
 
 - `stop.ps1 ti` and `stop.ps1 misp` stop only that stack; core keeps running.
 - `stop.ps1 all` stops every lab container, Wazuh included. Nothing is deleted.
 - `stop.ps1 <stack> -DryRun` shows what would be stopped.
-- Starting Wazuh stops OpenCTI and MISP first to free memory.
+- Starting Wazuh stops OpenCTI and MISP first to free memory, the MISP connector and publisher included.
+  Measured on 2026-09-21 with core plus Wazuh: 6.9 of 9.7 GB used, 2.7 GB free.
 
 Measured on 2026-09-14 with every stack up at once: about 7.3 GB of container memory,
 7.5 of 9.7 GB used inside WSL and about 1 GB in swap. It runs, but that is the ceiling.
@@ -46,11 +47,18 @@ and MISP took port 8443 before NiFi could bind it.
 
 1. `.\scripts\install.ps1` creates `.env` with generated secrets.
 2. `.\scripts\start.ps1 core`, then wait until `.\scripts\healthcheck.ps1` shows healthy.
-3. `.\scripts\seed_data.ps1` loads the synthetic IOCs into Elasticsearch, MongoDB and MinIO.
-4. `.\scripts\build_dashboard.ps1` imports the Kibana dashboard.
-5. `.\scripts\start.ps1 ti`, then `.\scripts\opencti_seed.ps1` for the OpenCTI example graph.
-6. `.\scripts\start.ps1 misp`, then `.\scripts\misp_seed.ps1` for the MISP example event.
-7. `.\scripts\start.ps1 wazuh` generates the TLS certificates on first run and starts Wazuh.
+3. `.\scripts\seed_data.ps1` creates the index templates and indices, and loads the synthetic
+   reference IOCs into Elasticsearch, MongoDB and MinIO.
+4. `.\scripts\nifi_deploy.ps1` deploys the NiFi flow that takes the collectors' batches into
+   `ti-observables` and MongoDB. It needs the templates from step 3, because the index is strict.
+5. `.\scripts\build_dashboard.ps1` imports the Kibana dashboards (live pipeline, alerts, reference set).
+6. `.\scripts\start.ps1 ti`, then `.\scripts\opencti_seed.ps1` for the OpenCTI example graph.
+7. `.\scripts\start.ps1 misp`, then `.\scripts\misp_seed.ps1` for the MISP example event.
+8. `.\scripts\start.ps1 wazuh` generates the TLS certificates on first run and starts Wazuh.
+
+On an existing lab, a change to a template in `elasticsearch/templates/` does not reach an
+index that already exists. Add new fields to the live index with `PUT <index>/_mapping` as
+well, before deploying a flow that writes them.
 
 ## Ports (host side, bound to 127.0.0.1 only)
 
@@ -83,6 +91,12 @@ docker compose -f wazuh/single-node/docker-compose.yml config --quiet
 ## Lab-specific Wazuh settings
 
 - Vulnerability detection is **disabled** in `wazuh/single-node/config/wazuh_cluster/wazuh_manager.conf`.
-  No agents are enrolled, and the feed download fails inside the container, which had left
-  about 38 GB of partial data in the `wazuh-lab_wazuh_queue` volume.
+  The feed download fails inside the container, which had left about 38 GB of partial data in
+  the `wazuh-lab_wazuh_queue` volume.
+- One agent is enrolled: `osint-lab-host` (001), which watches Docker events and the lab's
+  configuration files. It reaches the manager on the internal network, so ports 1514/1515
+  stay unpublished. See [wazuh/README.md](../wazuh/README.md).
+- `agents_disconnection_time` is **2m** (upstream 10m). The manager checks for lost agents
+  only once per that period, so at 10m a killed agent was reported 10-20 minutes later.
+  2m still clears the agent's 20 s keepalive and 60 s reconnect.
 - The dashboard login is the Wazuh demo password. Change it before any shared use.
