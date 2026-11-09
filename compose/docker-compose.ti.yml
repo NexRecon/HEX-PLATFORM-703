@@ -32,7 +32,6 @@ services:
     restart: "no"    # heavy profile: no auto-start after host reboot
 
   opencti:
-    image: opencti/platform:${OPENCTI_VERSION}
     environment:
       - NODE_OPTIONS=--max-old-space-size=1200      # cap Node heap (16GB host)
       - APP__PORT=8080
@@ -50,6 +49,8 @@ services:
       # --- reuse core Redis ---
       - REDIS__HOSTNAME=redis
       - REDIS__PORT=6379
+      # Bound change replay history; indexed OpenCTI entities remain in Elasticsearch.
+      - REDIS__TRIMMING=100000
       # --- reuse core MinIO ---
       - MINIO__ENDPOINT=minio
       - MINIO__PORT=9000

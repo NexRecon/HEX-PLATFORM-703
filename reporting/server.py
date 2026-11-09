@@ -119,14 +119,38 @@ def create_app(db=None, evidence=None, test_config=None):
     def in_category(match, cid):
         return cid == 'all' or (not match['category_ids'] if cid == 'unclassified' else cid in match['category_ids'])
 
-    def list_events():
+    def scoped_match(match, cid, assets, cats):
+        if cid == 'all':
+            return match
+        selected = [a for a in assets if a['id'] in match['asset_ids'] and
+            in_category(classify({'observables':[{'type':a['kind'], 'value':a['value']}]}, assets, cats), cid)]
+        return classify({'observables':[{'type':a['kind'], 'value':a['value']} for a in selected]}, assets, cats)
+
+    def list_events(include_unmatched=True, count_exclusions=None):
+        """Discoveries for the current selection.
+
+        THREE FILTERS HERE USED TO DROP DATA IN SILENCE, which is worse than
+        dropping it at all: a report that quietly omits a finding reads
+        exactly like a report where no such finding exists. Each is loosened,
+        and whatever is still excluded is COUNTED and reported on the page.
+
+        `count_exclusions` is a dict the caller passes in to receive the
+        tally, so the PDF can print "excluded: N, because ..." instead of
+        presenting a filtered view as the whole picture.
+        """
         start, end, cid, assets, cats = selection()
         found, seen = [], set()
+        dropped = count_exclusions if count_exclusions is not None else {}
+        for key in ('test_data', 'no_asset_match', 'other_category', 'outside_period',
+                    'duplicate'):
+            dropped.setdefault(key, 0)
+
         # Current deployment is a local review store. Fail visibly instead of silently truncating.
         if db.events.count_documents({}) > 50000:
             raise ValueError('عدد الاكتشافات تجاوز حد المراجعة المحلية؛ يلزم تفعيل فهرس التقارير قبل التصدير')
         for event in db.events.find({}, {'_id': 0}).sort('ingested_at', -1):
             if 'platform-test-data' in event.get('tags', []):
+                dropped['test_data'] += 1
                 continue
             apply_classification(event, assets, cats)
             metas = evidence_meta(event)
@@ -135,17 +159,46 @@ def create_app(db=None, evidence=None, test_config=None):
                                 [o for m in metas for o in m.get('observables', [])])
                 event['meta']['classification'] = classify(combined, assets, cats)
             match = event['meta']['classification']
-            if not match['asset_ids'] or not in_category(match, cid):
+
+            # FILTER 1, loosened. An event that matched no REGISTERED asset was
+            # discarded outright. But the registry is a list a human maintains,
+            # so "no asset matched" often means "this asset is not registered
+            # yet" - which is the one case where a human most needs to look.
+            # It is now kept and reported separately rather than deleted.
+            unmatched = not match['asset_ids']
+            if unmatched and not include_unmatched:
+                dropped['no_asset_match'] += 1
                 continue
-            dates = [event.get('ingested_at')] + [m['available_at'] for m in metas]
+            if not in_category(match, cid):
+                dropped['other_category'] += 1
+                continue
+            event['meta']['classification'] = scoped_match(match, cid, assets, cats)
+
+            # FILTER 3, loosened. The period looked at ingest time and evidence
+            # time only. A leak the source observed inside your window but that
+            # reached the platform after it was dropped - and `observed_at` is
+            # the date a reader actually cares about.
+            dates = ([event.get('ingested_at'), event.get('observed_at')]
+                     + [m['available_at'] for m in metas])
             if not any(within_period(d, start, end) for d in dates if d):
+                dropped['outside_period'] += 1
                 continue
-            identity = (event.get('source'), str(event.get('meta', {}).get('leakradar_id') or event['id']),
+
+            # FILTER 2, loosened. The identity ignored which PART of an entry a
+            # finding came from, so every block of one notification collapsed
+            # into a single row. Those are separate records on separate
+            # accounts; merging them hid real findings behind one.
+            meta = event.get('meta', {})
+            identity = (event.get('source'),
+                        str(meta.get('leakradar_id') or event['id']),
+                        str(meta.get('entry_path') or ''), str(meta.get('seq')) if meta.get('seq') is not None else '',
                         event.get('event_type'))
             if identity in seen:
+                dropped['duplicate'] += 1
                 continue
             seen.add(identity)
             event['evidence_count'] = len(metas)
+            event['unmatched_asset'] = unmatched
             event['review'] = db.report_reviews.find_one({'event_id': event['id']}, {'_id': 0}) or {}
             found.append(event)
         return found
@@ -389,7 +442,8 @@ def create_app(db=None, evidence=None, test_config=None):
                                                {'type': 'email', 'value': record.get('username', '')}]}, assets, cats)
             if not in_category(ematch, cid):
                 continue
-            documents.append({'id': meta['_id'], 'sha256': meta['sha256'], 'available_at': meta['available_at'], 'payload': payload})
+            documents.append({'id': meta['_id'], 'sha256': meta['sha256'], 'available_at': meta['available_at'],
+                'classification': scoped_match(ematch, cid, assets, cats), 'payload': payload})
         audit('view_evidence', eid, evidence_count=len(documents))
         return jsonify(event=event, evidence=documents,
                        review=db.report_reviews.find_one({'event_id': eid}, {'_id': 0}) or {})
@@ -434,18 +488,59 @@ def create_app(db=None, evidence=None, test_config=None):
     def report():
         from reports import make_pdf
         start, end, cid, assets, cats = selection()
-        entries, included = [], set()
-        for event in list_events():
+        dropped = {}
+        entries, included = [], {}
+        for event in list_events(include_unmatched=True, count_exclusions=dropped):
             docs = event_details(event['id']).get_json()['evidence']
+            shared = sorted({included[d['id']] for d in docs if d['id'] in included})
             docs = [d for d in docs if d['id'] not in included]
-            included.update(d['id'] for d in docs)
-            entries.append({'event': event, 'evidence': docs, 'review': event.get('review', {})})
+            included.update({d['id']: len(entries)+1 for d in docs})
+            entries.append({'event': event, 'evidence': docs, 'evidence_shared_with': shared,
+                            'review': event.get('review', {})})
         title = next((c['name'] for c in cats if c['id'] == cid), 'غير مصنفة' if cid == 'unclassified' else 'جميع التصنيفات')
-        body = make_pdf(title, start, end, entries)
+        body = make_pdf(title, start, end, entries, dropped=dropped)
         audit('export_pdf', cid, start=start, end=end, discoveries=len(entries))
         return send_file(io.BytesIO(body), mimetype='application/pdf', as_attachment=True,
                          download_name=f'leaks-{start}-{end}.pdf')
 
+    @app.get('/api/asset-report.pdf')
+    def asset_report():
+        """The same discoveries, organised by the asset they concern.
+
+        A separate endpoint rather than a flag on /api/report.pdf: the two
+        answer different questions and both are worth keeping. report.pdf is
+        the per-discovery record with full evidence; this one is the operating
+        picture - which of our hosts has what on it, and what to do about it.
+
+        `reveal=0` masks the passwords, for the copy that leaves the building.
+        """
+        from asset_report import make_asset_pdf
+        start, end, cid, assets, cats = selection()
+        reveal = request.args.get('reveal', '1') not in ('0', 'false', 'no')
+        dropped = {}
+        entries = []
+        for event in list_events(include_unmatched=True, count_exclusions=dropped):
+            # An evidence record may concern several assets. Keep its content
+            # in every context; the asset renderer deduplicates findings.
+            docs = event_details(event['id']).get_json()['evidence']
+            entries.append({'event': event, 'evidence': docs,
+                            'review': event.get('review', {})})
+        title = next((c['name'] for c in cats if c['id'] == cid),
+                     'غير مصنفة' if cid == 'unclassified' else 'جميع التصنيفات')
+        body = make_asset_pdf(start, end, entries, reveal=reveal, title=title,
+                              dropped=dropped)
+        audit('export_asset_pdf', cid, start=start, end=end,
+              discoveries=len(entries), reveal=reveal)
+        suffix = '' if reveal else '-masked'
+        return send_file(io.BytesIO(body), mimetype='application/pdf', as_attachment=True,
+                         download_name=f'assets-{start}-{end}{suffix}.pdf')
+
+    from intelligence_routes import register_intelligence
+    register_intelligence(app, db, audit)
+    from news import register_news
+    register_news(app, db, audit)
+    from vulnerability_routes import register_vulnerability_routes
+    register_vulnerability_routes(app, audit, db)
     return app
 
 

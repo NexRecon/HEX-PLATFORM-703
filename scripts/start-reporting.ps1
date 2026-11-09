@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $projectRoot
 try {
-    $composeArgs = @('compose','-f','docker-compose.yml','-f','compose/docker-compose.ti.yml','-f','compose/docker-compose.pipeline.yml','-f','compose/docker-compose.connector.yml','-f','compose/docker-compose.leakradar.yml','-f','compose/docker-compose.reporting.yml')
+    $composeArgs = @('compose','-f','docker-compose.yml','-f','compose/docker-compose.ti.yml','-f','compose/docker-compose.pipeline.yml','-f','compose/docker-compose.connector.yml','-f','compose/docker-compose.leakradar.yml','-f','compose/docker-compose.reporting.yml','-f','compose/docker-compose.geography.yml')
     if ($Build) {
         foreach ($service in @('reporting','pipeline-service','leakradar-approval','connector-service')) {
             if ($Offline) { & docker @composeArgs build --build-arg OFFLINE_BUILD=1 $service }

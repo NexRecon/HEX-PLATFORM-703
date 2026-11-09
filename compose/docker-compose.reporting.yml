@@ -17,6 +17,13 @@ services:
       - LEAKRADAR_TOKEN=${LEAKRADAR_TOKEN}
       - LEAKRADAR_BASE_URL=${LEAKRADAR_BASE_URL:-https://api.leakradar.io}
       - TZ=${TZ}
+      - OPENCTI_URL=http://opencti:8080
+      - OPENCTI_TOKEN=${OPENCTI_ADMIN_TOKEN}
+      - NEWS_AUTO_POLL=true
+      - NEWS_POLL_SECONDS=900
+      - ARGOS_CHUNK_TYPE=MINISBD
+      - ARGOS_INTER_THREADS=1
+      - ARGOS_INTRA_THREADS=1
     volumes:
       - reporting-key:/var/lib/reporting
       - ./pipeline/config:/app/config:ro

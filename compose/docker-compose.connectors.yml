@@ -174,7 +174,11 @@ services:
   # pages. Turn it on deliberately, once, when the platform is otherwise idle.
   connector-cve:
     <<: *connector
-    image: opencti/connector-cve:${OPENCTI_VERSION}
+    image: osint-connector-cve:${OPENCTI_VERSION}-bounded-v1
+    build:
+      context: ./connectors-custom/cve-bounded
+      dockerfile: Dockerfile
+    mem_limit: 1g
     profiles: ["vuln", "all"]
     environment:
       <<: *opencti-env

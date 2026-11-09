@@ -188,19 +188,47 @@ def looks_like_ulp(text: str) -> bool:
     return labelled < len(lines) * 0.05 and colonish > len(lines) * 0.5
 
 
-def matching_evidence(text: str, needle: str) -> dict[int, dict]:
-    """Records in this block concerning `needle`, in whichever format it is.
+def block_format(text: str) -> str:
+    """'ulp' or 'stanzas'. One decision, made in one place."""
+    return "ulp" if looks_like_ulp(text) else "stanzas"
 
-    Stanzas are the default; a combolist is parsed only when the text does not
-    look like stanzas AT ALL. The fallback is deliberately not "stanzas found
-    nothing": an empty result from a real stealer log means the asset is not in
-    it, and re-reading that as a combolist would invent matches out of
+
+def parse_block(text: str, include_text: bool = False) -> tuple[list[dict], str]:
+    """Parse with whichever parser fits, and say which one was used.
+
+    EVERY caller must come through here.
+
+    The format dispatch existed, but only in matching_evidence(). The other two
+    readers of a block - summarize_block() and credentials_matching() - called
+    parse_stanzas() unconditionally. So a combolist was parsed three different
+    ways in one pass, and the two that mattered got nothing.
+
+    What that looked like in production, on a block bought with a real point:
+
+        stanzas=1  stanzas_with_password=0  unlabelled_lines=408
+        matched=0
+        "our asset is not named in any stanza of this block"
+
+    The asset WAS named - at line 147 of 408, in a line reading
+    `http://<ip>:<user>@<host>:<pass>`. 401 of the 408 lines were
+    `url:user:pass`, and parse_ulp_lines() - which has existed the whole time -
+    reads them correctly. The dispatch simply was not wired to the callers that
+    decide whether anything gets published.
+
+    Stanzas remain the default: a combolist is parsed only when the text does
+    not look like stanzas AT ALL. The fallback is deliberately not "stanzas
+    found nothing" - an empty result from a real stealer log means the asset is
+    not in it, and re-reading that as a combolist would invent matches out of
     coincidental colons.
     """
     if looks_like_ulp(text):
-        parsed = parse_ulp_lines(text, include_text=True)
-    else:
-        parsed = parse_stanzas(text, include_text=True)
+        return parse_ulp_lines(text, include_text=include_text), "ulp"
+    return parse_stanzas(text, include_text=include_text), "stanzas"
+
+
+def matching_evidence(text: str, needle: str) -> dict[int, dict]:
+    """Records in this block concerning `needle`, in whichever format it is."""
+    parsed, _format = parse_block(text, include_text=True)
     return {i: record for i, record in enumerate(parsed) if matches_asset(record, needle)}
 
 
@@ -219,7 +247,8 @@ def credentials_matching(text: str, needle: str) -> list[dict[str, Any]]:
     if not needle:
         return []
     out: list[dict[str, Any]] = []
-    for index, stanza in enumerate(parse_stanzas(text)):
+    parsed, _format = parse_block(text)
+    for index, stanza in enumerate(parsed):
         if not matches_asset(stanza, needle):
             continue
         password = str(stanza.get("password") or "")
@@ -251,13 +280,22 @@ def summarize_block(text: str) -> dict[str, Any]:
     that shows up as "no credentials found", which reads like good news.
     """
     lines = str(text or "").splitlines()
-    stanzas = parse_stanzas(text)
+    stanzas, detected = parse_block(text)
     with_password = sum(1 for s in stanzas if s.get("password"))
+    with_url = sum(1 for s in stanzas if s.get("url"))
     return {
         "characters": len(text or ""),
         "lines": len(lines),
+        # Which parser ran. Without this, "stanzas=1" on a 408-line combolist
+        # looks like a thin file rather than the wrong parser.
+        "format": detected,
         "stanzas": len(stanzas),
         "stanzas_with_password": with_password,
-        "stanzas_with_url": sum(1 for s in stanzas if s.get("url")),
+        "stanzas_with_url": with_url,
         "unlabelled_lines": sum(s.get("_unlabelled", 0) for s in stanzas),
+        # The honest "did this parse" signal. Counting stanzas was not one:
+        # parse_stanzas() returns ONE junk stanza for a whole unlabelled file,
+        # so `if not stanzas` never fired and the format-change alarm it was
+        # written to raise stayed silent on exactly the block that needed it.
+        "parsed_usefully": bool(with_url or any(s.get("username") for s in stanzas)),
     }

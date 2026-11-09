@@ -307,7 +307,25 @@ class FakeOpenCTI:
         class SDO:
             def list(self, filters=None, first=None):  # noqa: ANN001
                 outer.queries.append(filters)
-                wanted = [f["values"][0] for f in (filters or {}).get("filters", [])]
+                # MATCH ON IDS ONLY, exactly as the real server does.
+                #
+                # This fake used to match on label TEXT, so a filter carrying
+                # text passed here and returned entities - while the live
+                # OpenCTI returned nothing for the same filter. The fake was
+                # more forgiving than the thing it stood in for, which is the
+                # only way a fake can actively hide a bug rather than just
+                # miss it. Every watcher test passed for as long as the
+                # watcher was blind in production.
+                #
+                # Now an id matches and text matches nothing, so a regression
+                # to text filtering fails here instead of in the lab.
+                wanted = []
+                for entry in (filters or {}).get("filters", []):
+                    value = entry["values"][0]
+                    name = outer.name_of(value)
+                    if name is None:
+                        return []      # text where an id belongs: no match
+                    wanted.append(name)
                 matched = [
                     e for e in outer._entities
                     if all(label in e.get("_labels", []) for label in wanted)
@@ -324,21 +342,45 @@ class FakeOpenCTI:
             def read_or_create_unchecked(self, **_kw):
                 return {}
 
+            def read(self, filters=None):  # noqa: ANN001
+                name = filters["filters"][0]["values"][0]
+                return {"id": outer.id_of(name)}
+
         self.stix_domain_object = SDO()
         self.label = Label()
+
+    # Labels resolve to ids, and only ids match. The prefix makes a stray
+    # text value obvious in a failure message.
+    @staticmethod
+    def id_of(name: str) -> str:
+        return f"label-id::{name}"
+
+    @staticmethod
+    def name_of(value: str) -> str | None:
+        prefix = "label-id::"
+        return value[len(prefix):] if str(value).startswith(prefix) else None
 
 
 AUTO_ELIGIBLE = ["category:employees", "asset-match", "risk:critical", "locked"]
 
 
-def entity(entity_id="rep-1", event_id="ev-1", labels=None):
-    """`labels` defaults to the manually-approved case."""
-    refs = []
+def entity(entity_id="rep-1", event_id="ev-1", labels=None, shape="edges"):
+    """`labels` defaults to the manually-approved case.
+
+    `shape` exists because this factory only ever built the {"edges": [...]}
+    connection, so every watcher test here fed _resolve() the shape it already
+    expected. The live API returns a PLAIN LIST, _resolve() crashed on it, and
+    this suite stayed green throughout. A fixture that can only produce the
+    convenient shape is not a fixture, it is an assumption with a function
+    signature.
+    """
+    nodes = []
     if event_id:
-        refs = [{"node": {"source_name": "pipeline-event-id", "external_id": event_id}}]
+        nodes = [{"source_name": "pipeline-event-id", "external_id": event_id}]
+    refs = {"edges": [{"node": n} for n in nodes]} if shape == "edges" else list(nodes)
     return {
         "id": entity_id,
-        "externalReferences": {"edges": refs},
+        "externalReferences": refs,
         "_labels": list(labels) if labels is not None else [APPROVED_LABEL],
     }
 
@@ -583,10 +625,15 @@ class TestAutomaticUnlocking(unittest.TestCase):
         watcher.poll_once()
 
         auto_filter = octi.queries[-1]
+        # The filter carries label IDS now, so read them back as names. The
+        # assertion is unchanged in intent: all four conditions, ANDed.
         values = [f["values"][0] for f in auto_filter["filters"]]
+        names = [FakeOpenCTI.name_of(v) for v in values]
+        self.assertNotIn(None, names,
+                         f"the auto filter carries label text, not ids: {values}")
         self.assertEqual(auto_filter["mode"], "and", "the conditions were ORed, not ANDed")
         for required in ("category:employees", "asset-match", "risk:critical", "locked"):
-            self.assertIn(required, values, f"the auto rule does not require {required}")
+            self.assertIn(required, names, f"the auto rule does not require {required}")
 
     def test_manual_and_automatic_budgets_are_separate(self):
         """A record the operator approved must not eat the automatic budget."""
@@ -1298,7 +1345,17 @@ class TestTheDailyCeilingCoversHumanApprovalsToo(unittest.TestCase):
         return ApprovalWatcher(
             opencti=FakeOpenCTI(entities),
             client=self.client,
-            events=lambda _id: CRED_EVENT,
+            # Each approved report represents a different LeakRadar record.
+            # Reusing the same fixture id made the second through fifth reports
+            # look like free re-approvals after the first purchase, so the test
+            # was not actually exercising the between-approval ceiling it names.
+            events=lambda event_id: {
+                **CRED_EVENT,
+                "meta": {
+                    **CRED_EVENT["meta"],
+                    "leakradar_id": event_id.replace("ev-", "lr-"),
+                },
+            },
             publish=lambda m: True,
             ledger=SpendLedger(os.path.join(tmp, "spent.json")),
             logger=lambda level, message, **f: self.logs.append((level, message, f)),
@@ -1344,6 +1401,43 @@ class TestTheDailyCeilingCoversHumanApprovalsToo(unittest.TestCase):
             watcher = self._watcher(tmp, self._approved(4), limit=2)
             watcher.poll_once()
         self.assertLessEqual(self.client.points_spent, 2)
+
+    def test_a_paid_raw_part_can_be_re_read_after_the_spending_ceiling(self):
+        """The spending rail must guard purchases, not free evidence recovery."""
+        published, logs = [], []
+        client = LeakRadarClient("tok", dry_run=False, opener=fake_opener({
+            "GET /search/raw/part": {
+                "container_id": "215414", "seq": 4,
+                "entry_path": "dump.bin/RU_X_22.09.2026/All Passwords.txt",
+                "text": STEALER_BLOCK,
+            },
+        }))
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = SpendLedger(os.path.join(tmp, "spent.json"))
+            # This is the live state that exposed the defect: the only approved
+            # report is already paid for, and that purchase has filled today's
+            # manual ceiling. Re-reading it cannot bill, so the ceiling must not
+            # stop the evidence from being recovered.
+            ledger.record(RAW_EVENT["meta"]["leakradar_id"], "done", mode="manual")
+            watcher = ApprovalWatcher(
+                opencti=FakeOpenCTI([
+                    entity(entity_id="rep-paid", event_id="ev-raw-1",
+                           labels=[APPROVED_LABEL]),
+                ]),
+                client=client,
+                events=lambda _id: RAW_EVENT,
+                publish=lambda message: (published.append(message), True)[1],
+                ledger=ledger,
+                manual_max_per_day=1,
+                logger=lambda level, message, **fields:
+                    logs.append((level, message, fields)),
+            )
+            watcher.poll_once()
+
+        self.assertEqual(client.points_spent, 0)
+        self.assertEqual(len(published), 4)
+        self.assertEqual(watcher.stats["manual_budget_hit"], 0)
+        self.assertTrue(any("already paid" in message for _l, message, _f in logs), logs)
 
 
 class TestTheBalanceLogIsReadWithTheRealFieldNames(unittest.TestCase):
@@ -2046,4 +2140,3 @@ class TestTheUnlockedBlockIsNeverPublished(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
-

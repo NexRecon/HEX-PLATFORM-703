@@ -48,6 +48,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .cve_catalog import FACT_KEYS, aggregate_facts, scoped_facts, tri_state
 from .logger import get_logger
 from .schema import Assessment, CanonicalEvent
 
@@ -180,7 +181,7 @@ class Policy:
         for name, expected in (when.get("facts") or {}).items():
             # A fact we do not have is not a fact that is false. An absent fact
             # never satisfies a condition, in either direction.
-            if name not in facts:
+            if name not in facts or facts[name] is None:
                 return False
             if bool(facts[name]) != bool(expected):
                 return False
@@ -267,15 +268,22 @@ def facts_of(event: CanonicalEvent) -> dict[str, Any]:
     # assertion. Never the password itself - only whether one was present.
     facts["content_saved"] = not locked
 
-    cvss = meta.get("cvss_score", meta.get("cvss_base_score"))
+    cves = sorted({o.value.strip().upper() for o in event.observables if o.type == "cve"})
+    if cves:
+        mapping = scoped_facts(meta, cves)
+        facts["cve_facts"] = mapping
+        facts.update(aggregate_facts(mapping))
+    else:
+        facts.update({key: meta[key] for key in FACT_KEYS if key in meta})
+        if "cvss_score" not in facts and meta.get("cvss_base_score") is not None:
+            facts["cvss_score"] = meta["cvss_base_score"]
+    cvss = facts.get("cvss_score")
     if cvss is not None:
-        facts["cvss_score"] = cvss
         facts["cvss_available"] = severity_from_cvss(cvss) != "unknown"
-    elif any(o.type == "cve" for o in event.observables):
+    elif cves:
         facts["cvss_available"] = False
-
-    if "kev_listed" in meta:
-        facts["kev_listed"] = bool(meta["kev_listed"])
+    if "kev_listed" in facts:
+        facts["kev_listed"] = tri_state(facts["kev_listed"])
     return facts
 
 
@@ -293,6 +301,10 @@ def applicability_of(event: CanonicalEvent) -> tuple[str, str]:
 
     exact_types = {"domain", "ipv4", "ipv6", "email", "url"}
     exact = [o for o in event.observables if o.type in exact_types and o.value in matched]
+    if exact and any(o.type == "cve" for o in event.observables):
+        # Matching the identity of an asset is not a scan result. A CVE plus
+        # our domain/IP must not silently confirm the affected product/version.
+        return "probable", f"asset {exact[0].value} referenced with a CVE; affected product/version not confirmed"
     if exact:
         return "confirmed", f"exact asset identifier present: {exact[0].value}"
 

@@ -74,8 +74,12 @@ class SpendLedger:
         self._entries: dict[str, dict] = {}
         try:
             self._entries = json.loads(self.path.read_text("utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except FileNotFoundError:
             self._entries = {}
+        except (OSError, json.JSONDecodeError) as exc:
+            raise RuntimeError("spend ledger unreadable; refusing to assume no prior spending") from exc
+        if not isinstance(self._entries, dict) or any(not isinstance(v, dict) for v in self._entries.values()):
+            raise RuntimeError("invalid spend ledger; manual reconciliation required")
 
     def __contains__(self, leak_id: str) -> bool:
         return leak_id in self._entries
@@ -101,7 +105,7 @@ class SpendLedger:
             for entry in self._entries.values()
             if entry.get("mode") == mode
             and str(entry.get("at", "")).startswith(today)
-            and entry.get("state") in ("committed", "done")
+            and entry.get("state") in ("committed", "done", "unknown", "paid-but-censored")
         )
 
     def _flush(self) -> None:
@@ -112,11 +116,33 @@ class SpendLedger:
             tmp.replace(self.path)
         except OSError as exc:
             # This one IS serious: without the ledger we can double-spend.
-            print(f"[ERROR] spend ledger could not be written: {exc}", flush=True)
+            raise RuntimeError("spend ledger could not be persisted; refusing to continue") from exc
+
+    def has_paid_without_content(self) -> bool:
+        return any(e.get("state") == "paid-but-censored" for e in self._entries.values())
 
 
-def label_filter(*labels: str) -> dict:
-    """pycti 6.x FilterGroup form. `objectLabel` is resolved server-side.
+def label_filter(*label_ids: str) -> dict:
+    """pycti 6.x FilterGroup form. Takes label IDs, NOT label text.
+
+    THE BUG THIS SIGNATURE EXISTS TO END
+    ------------------------------------
+    This function used to take label text, on the documented-nowhere belief
+    that "`objectLabel` is resolved server-side". It is not, on this OpenCTI.
+    Measured on the live platform, against a report that demonstrably carried
+    the label:
+
+        objectLabel = 'unlock-approved'                      -> 0 results
+        objectLabel = 'adac22b4-24e6-4e00-9a3c-ee4b3fc0a98f' -> 1 result
+
+    Given text where it wants an id, the filter matches nothing and reports no
+    error. So the watcher started cleanly, logged "label query verified", and
+    ignored every approval ever made - for as long as it has existed. Nothing
+    crashed, nothing warned, no point was spent and no evidence appeared.
+
+    Taking IDs in the signature makes the mistake unrepeatable: a caller now
+    has to resolve first, and resolution fails loudly when a label is missing.
+    Use label_filter_for() unless you already hold ids.
 
     Several labels are ANDed: each becomes its own filter entry, because one
     entry with several values is an OR and would match far too much -- for the
@@ -126,11 +152,80 @@ def label_filter(*labels: str) -> dict:
     return {
         "mode": "and",
         "filters": [
-            {"key": "objectLabel", "values": [label], "operator": "eq", "mode": "or"}
-            for label in labels
+            {"key": "objectLabel", "values": [label_id], "operator": "eq", "mode": "or"}
+            for label_id in label_ids
         ],
         "filterGroups": [],
     }
+
+
+def resolve_label_ids(octi: Any, *labels: str) -> list[str]:
+    """Label text -> label id, raising rather than returning a blind filter.
+
+    A label that cannot be resolved would silently produce a filter matching
+    nothing, which is the failure this whole area is about. So it raises: a
+    watcher that cannot see approvals must not look healthy.
+    """
+    ids = []
+    for label in labels:
+        found = octi.label.read(filters={
+            "mode": "and",
+            "filters": [{"key": "value", "values": [label]}],
+            "filterGroups": [],
+        }) or {}
+        label_id = found.get("id")
+        if not label_id:
+            raise RuntimeError(
+                f"the label {label!r} does not exist in OpenCTI, so a filter on it "
+                "would match nothing forever. Create it (the watcher does this at "
+                "startup via ensure_labels_exist) and try again."
+            )
+        ids.append(label_id)
+    return ids
+
+
+def label_filter_for(octi: Any, *labels: str) -> dict:
+    """The filter for these label NAMES, resolved to ids first."""
+    return label_filter(*resolve_label_ids(octi, *labels))
+
+
+
+def external_refs(entity: dict) -> list[dict]:
+    """The external references of an OpenCTI entity, whichever shape it came in.
+
+    OpenCTI returns this field as a PLAIN LIST in some selections and as a
+    {"edges": [{"node": ...}]} connection in others, and nothing documents
+    which you get. Three separate places in this codebase assumed the
+    connection shape:
+
+        approve.py          crashed with AttributeError: 'list' has no 'get'
+        explain_unlock.py   same assumption
+        _resolve() below    same assumption, and this one runs in the WATCHER
+
+    The last is the dangerous one: it executes when a human labels a report
+    "approved", which is the exact moment the platform is about to spend a
+    point. A crash there is not a broken report - it is an approval that
+    silently never happens.
+
+    Fixing the one file that happened to crash would have left the other two.
+    So: one helper, used by all three, and test_external_refs.py fails if
+    anyone hand-rolls the pattern again.
+
+    Always returns a list of node dicts. Never raises.
+    """
+    refs = entity.get("externalReferences") or []
+    if isinstance(refs, dict):
+        refs = refs.get("edges") or []
+    if not isinstance(refs, (list, tuple)):
+        return []
+    out = []
+    for ref in refs:
+        if not isinstance(ref, dict):
+            continue
+        node = ref.get("node", ref)
+        if isinstance(node, dict):
+            out.append(node)
+    return out
 
 
 class ApprovalWatcher:
@@ -170,6 +265,24 @@ class ApprovalWatcher:
 
     # --- startup ------------------------------------------------------------
 
+    def _label_filter(self, *labels: str) -> dict:
+        """Filter by these label names, resolving ids once and remembering them.
+
+        Cached per watcher: label ids do not change while the process runs, and
+        poll_once() runs every 120 seconds forever.
+        """
+        cache = getattr(self, "_label_id_cache", None)
+        if cache is None:
+            cache = self._label_id_cache = {}
+        missing = [name for name in labels if name not in cache]
+        if missing:
+            for name, resolved in zip(missing, resolve_label_ids(self.octi, *missing)):
+                cache[name] = resolved
+        return label_filter(*[cache[name] for name in labels])
+
+    def _approved_filter(self) -> dict:
+        return self._label_filter(APPROVED_LABEL)
+
     def verify_can_see_labels(self) -> None:
         """Probe the label query once, loudly.
 
@@ -179,15 +292,34 @@ class ApprovalWatcher:
         silently ignoring every approval. One probe at startup turns that into
         a crash with a message.
         """
+        # This guard caught an exception and nothing else, so the failure it was
+        # written for walked straight past it: a filter given label TEXT where
+        # OpenCTI wants an ID returns an empty list, raises nothing, and the
+        # watcher logs "verified" while being completely blind. It printed that
+        # reassurance on every start for as long as the watcher has existed.
+        #
+        # Resolving the id IS the check now. A label that cannot be resolved
+        # raises from resolve_label_ids(), and the id is logged so the thing the
+        # filter actually uses is visible rather than assumed.
         try:
-            self.octi.stix_domain_object.list(filters=label_filter(APPROVED_LABEL), first=1)
+            label_id = resolve_label_ids(self.octi, APPROVED_LABEL)[0]
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(
+                f"cannot resolve the label '{APPROVED_LABEL}' to an id: {exc}. "
+                "A filter on an unresolved label matches nothing and reports no "
+                "error, so the watcher would silently never find approvals. It "
+                "refuses to start instead."
+            ) from exc
+
+        try:
+            self.octi.stix_domain_object.list(filters=self._approved_filter(), first=1)
         except Exception as exc:  # noqa: BLE001
             raise RuntimeError(
                 f"cannot query OpenCTI by label '{APPROVED_LABEL}': {exc}. "
                 "The approval watcher would silently never find approvals, so it "
                 "refuses to start. Check the OpenCTI version and the token's permissions."
             ) from exc
-        self.log("info", "label query verified", label=APPROVED_LABEL)
+        self.log("info", "label query verified", label=APPROVED_LABEL, label_id=label_id)
 
     def ensure_labels_exist(self) -> None:
         """Create the labels so they can be picked from the UI dropdown rather
@@ -208,13 +340,27 @@ class ApprovalWatcher:
 
     def poll_once(self) -> int:
         entities = self.octi.stix_domain_object.list(
-            filters=label_filter(APPROVED_LABEL), first=100
+            filters=self._approved_filter(), first=100
         ) or []
+
+        # SAY WHAT THE PASS SAW, ALWAYS.
+        #
+        # This used to log nothing when it found nothing, which made three very
+        # different situations produce byte-identical output: there was no work;
+        # the label query is blind and will never see any work; the watcher is
+        # wedged. A report was labelled, the watcher ran, and the only evidence
+        # available was an absence - which is not evidence.
+        #
+        # One line per pass. It is cheap, and it turns "nothing happened" into
+        # a statement that can be read.
+        self._passes = getattr(self, "_passes", 0) + 1
+        if entities or self._passes == 1 or self._passes % 30 == 0:
+            self.log("info", "approval pass", found=len(entities), pass_no=self._passes,
+                     label=APPROVED_LABEL)
+
         spent = 0
         for entity in entities:
             self.stats["approved"] += 1
-            if not self._manual_budget_allows():
-                break
             if self._handle(entity):
                 spent += 1
         spent += self._auto_pass()
@@ -261,7 +407,8 @@ class ApprovalWatcher:
             return 0
 
         candidates = self.octi.stix_domain_object.list(
-            filters=label_filter(*AUTO_REQUIRED_LABELS, f"risk:{AUTO_MIN_LEVEL}", "locked"),
+            filters=self._label_filter(*AUTO_REQUIRED_LABELS,
+                                       f"risk:{AUTO_MIN_LEVEL}", "locked"),
             first=budget,
         ) or []
 
@@ -299,13 +446,24 @@ class ApprovalWatcher:
         previous = self.ledger.get(leak_id)
         raw_probe = self._raw_target(event)
         if not previous and raw_probe:
-            previous = self.ledger.get(self._entry_key(raw_probe[0], raw_probe[1]))
-        if previous and previous.get("state") in ("committed", "done"):
+            previous = (self.ledger.get(self._entry_key(*raw_probe)) or
+                        self.ledger.get(self._entry_key(raw_probe[0], raw_probe[1])))
+        if previous and previous.get("state") in ("committed", "unknown"):
+            # A timeout/4xx or interrupted process is not permission to retry a
+            # billable call. Keep the ledger for explicit reconciliation.
+            self.log("warn", "billing unresolved; held for manual reconciliation", leak_id=leak_id)
+            self._swap_label(entity_id, FAILED_LABEL)
+            return False
+        if previous and previous.get("state") == "done":
             self.stats["already_paid"] += 1
             self.log("info", "already paid for this record, not spending again",
                      leak_id=leak_id, previous=previous.get("state"))
             self._republish_already_paid(leak_id, event)
             self._swap_label(entity_id, DONE_LABEL)
+            return False
+
+        if self.ledger.has_paid_without_content():
+            self.log("error", "paid-but-censored billing hold; no further purchases until reconciled")
             return False
 
         # A raw-file hit takes a different endpoint, and takes it EXACTLY.
@@ -343,6 +501,14 @@ class ApprovalWatcher:
                      note="one point buys ONE matching hit in this run, which may not be "
                           "the hit shown on the approved report")
 
+        # The ceiling guards the call that can spend, not the approval itself.
+        # Keep this after all free/already-paid exits. Otherwise a full daily
+        # budget blocks recovery of evidence that the provider will return for
+        # free, which is exactly when an operator most needs to re-run a fixed
+        # parser without raising the financial limit.
+        if mode == "manual" and not self._manual_budget_allows():
+            return False
+
         # Commit BEFORE spending: a crash here must look like "maybe paid",
         # never like "not paid". `mode` is written now so that a crash cannot
         # let an automatic spend reappear as a manual one and escape the budget.
@@ -369,6 +535,7 @@ class ApprovalWatcher:
             self.stats["failed"] += 1
             self.log("error", "unlock failed, billing state unknown - check /profile/unlocked",
                      leak_id=leak_id, error=str(exc))
+            self._swap_label(entity_id, FAILED_LABEL)
             return False
 
         if result.get("dry_run"):
@@ -399,8 +566,7 @@ class ApprovalWatcher:
     def _resolve(self, entity: dict) -> tuple[str, dict | None]:
         """Report -> our event id -> the LeakRadar id we need to unlock."""
         event_id = ""
-        for ref in entity.get("externalReferences", {}).get("edges", []) or []:
-            node = ref.get("node", {})
+        for node in external_refs(entity):
             if node.get("source_name") == "pipeline-event-id":
                 event_id = str(node.get("external_id") or "")
                 break
@@ -502,19 +668,24 @@ class ApprovalWatcher:
             free = self.client.raw_part(container_id, entry_path, seq)
         except LeakRadarError:
             free = None            # locked: fall through to the paid path
-        if free and (free.get("text") or free.get("content")):
-            self.ledger.record(self._entry_key(container_id, entry_path), "done",
+        if self.part_is_readable(free):
+            self.ledger.record(self._entry_key(container_id, entry_path, seq), "done",
                                entity_id=entity_id, mode=mode, via="free re-read",
-                               entry_path=entry_path, container_id=container_id)
-            self.log("info", "this entry was already unlocked; read it for free",
-                     leak_id=leak_id, container_id=container_id, seq=seq,
-                     note="one point unlocks a whole entry, so other blocks of the "
-                          "same file cost nothing")
+                               entry_path=entry_path, container_id=container_id, seq=seq)
+            self.log("info", "this part is already unlocked; read it for free",
+                     leak_id=leak_id, container_id=container_id, seq=seq)
             self._feed_back_raw(free, event, leak_id)
             self._swap_label(entity_id, DONE_LABEL, extra_label)
             return False           # nothing was spent, so this is not a purchase
 
-        if not self._manual_budget_allows():
+        if free is not None and free.get("censored"):
+            # The case that used to be read as success: a masked body with text
+            # in it. Logged plainly, because the difference between this and a
+            # finding is the whole point of the unlock.
+            self.log("info", "the free read came back censored; this part is locked",
+                     leak_id=leak_id, container_id=container_id, seq=seq)
+
+        if mode == "manual" and not self._manual_budget_allows():
             self.log("warn", "the entry is locked and today's ceiling is reached",
                      leak_id=leak_id, hint="the label stays; it is handled tomorrow")
             return False
@@ -522,7 +693,7 @@ class ApprovalWatcher:
         # Commit BEFORE spending, exactly as the credential path does: a crash
         # here must look like "maybe paid", never like "not paid". Keyed by ENTRY,
         # because that is what a point actually buys.
-        self.ledger.record(self._entry_key(container_id, entry_path), "committed",
+        self.ledger.record(self._entry_key(container_id, entry_path, seq), "committed",
                            entity_id=entity_id, mode=mode, aimed_at="record",
                            container_id=container_id, entry_path=entry_path, seq=seq)
         try:
@@ -531,30 +702,50 @@ class ApprovalWatcher:
                 reason=f"{mode} approval in OpenCTI ({entity_id})",
             )
         except PointsRefused as exc:
-            self.ledger.record(self._entry_key(container_id, entry_path), "refused",
+            self.ledger.record(self._entry_key(container_id, entry_path, seq), "refused",
                                error=str(exc), mode=mode)
             self.stats["failed"] += 1
             self.log("error", "raw unlock refused", leak_id=leak_id, error=str(exc))
             self._swap_label(entity_id, FAILED_LABEL)
             return False
         except LeakRadarError as exc:
-            self.ledger.record(self._entry_key(container_id, entry_path), "unknown",
+            self.ledger.record(self._entry_key(container_id, entry_path, seq), "unknown",
                                error=str(exc), mode=mode)
             self.stats["failed"] += 1
             self.log("error", "raw unlock failed, billing state unknown",
                      leak_id=leak_id, error=str(exc),
                      hint="check with: python tools/points_audit.py --limit 5")
+            self._swap_label(entity_id, FAILED_LABEL)
             return False
 
         if result.get("dry_run"):
-            self.ledger.record(self._entry_key(container_id, entry_path), "dry-run",
+            self.ledger.record(self._entry_key(container_id, entry_path, seq), "dry-run",
                                mode=mode, aimed_at="record")
             self.log("info", "DRY RUN: would have unlocked this exact part",
                      leak_id=leak_id, mode=mode, would_send=result.get("would_request"))
             self._swap_label(entity_id, DRY_RUN_LABEL, extra_label)
             return False
 
-        self.ledger.record(self._entry_key(container_id, entry_path), "done",
+        # A POINT HAS NOW BEEN SPENT. What came back still has to be checked:
+        # the provider can answer a paid call with a censored body, and storing
+        # that as evidence would file a masked placeholder as a finding while
+        # the ledger says "done" and the report says unlocked. That is the
+        # worst outcome available here - it costs a point AND corrupts the
+        # record - so it is recorded as its own state and labelled as a
+        # failure, not swallowed.
+        if not self.part_is_readable(result):
+            self.ledger.record(self._entry_key(container_id, entry_path, seq),
+                               "paid-but-censored", mode=mode, aimed_at="record",
+                               censored=bool(result.get("censored")))
+            self.stats["failed"] += 1
+            self.log("error", "A POINT WAS SPENT AND THE PART CAME BACK CENSORED",
+                     leak_id=leak_id, container_id=container_id, seq=seq,
+                     points_spent=self.client.points_spent,
+                     hint="stop approving: what is being bought is not what is needed")
+            self._swap_label(entity_id, FAILED_LABEL)
+            return True            # it WAS a purchase, even though it gave nothing
+
+        self.ledger.record(self._entry_key(container_id, entry_path, seq), "done",
                            mode=mode, aimed_at="record")
         self.stats["unlocked"] += 1
         self._feed_back_raw(result, event, leak_id)
@@ -600,13 +791,18 @@ class ApprovalWatcher:
             return
 
         shape = summarize_block(text)
-        if not shape["stanzas"]:
-            # Zero stanzas means the format changed. Without saying so, this
-            # would read as "no credentials found", which sounds like good news.
-            self.log("error", "the unlocked block did not parse into any stanza",
+        if not shape.get("parsed_usefully"):
+            # "Did it parse" used to mean "are there zero stanzas", and that
+            # test could not fail: parse_stanzas() returns ONE stanza holding
+            # the whole unlabelled file, so a 408-line combolist scored
+            # stanzas=1 and sailed past the alarm written to catch exactly it.
+            # The honest question is whether anything came out with a url or a
+            # username in it.
+            self.log("error", "the unlocked block did not parse into usable records",
                      leak_id=leak_id, **shape,
-                     hint="the file format is not SOFT/URL/USER/PASS; inspect it with "
-                          "tools/inspect_part.py and extend leakradar/stealer_log.py")
+                     hint="inspect the shape with tools/inspect_block_format.py "
+                          "(free - the part is already paid for) and extend "
+                          "leakradar/stealer_log.py")
             return
 
         if not monitored:
@@ -660,15 +856,54 @@ class ApprovalWatcher:
                      leak_id=leak_id, published=published, expected=len(records))
 
     @staticmethod
-    def _entry_key(container_id: Any, entry_path: str) -> str:
-        """The ledger key for a raw ENTRY -- what a point actually buys.
+    def _entry_key(container_id: Any, entry_path: str, seq: Any = None) -> str:
+        """The ledger key for one raw PART.
 
-        Measured, not assumed: after one purchase, blocks 4, 10 and 16 of the same
-        file all returned content with 0 points spent. Keying per part
-        (`container:entry_path:seq`) therefore records the same purchase three
-        times and makes the 2nd and 3rd block look unpaid.
+        This used to key per ENTRY, on a measurement that turned out to be a
+        misreading: blocks 4, 10 and 16 of one file appeared to come back
+        "with 0 points spent" after a single purchase, so the conclusion was
+        that a point buys the whole entry. Re-probing 54 parts later showed
+        what those responses actually were - 53 came back `censored: true`,
+        carrying a MASKED body. They had text, so they looked free, and they
+        were not unlocked at all. The paid record carries `first_unlocked_seq`,
+        singular: a point buys ONE part.
+
+        Keyed per part, the "already paid, skip" shortcut can only fire for the
+        exact part that was bought. Any other part falls through to the free
+        probe, which now reads `censored` and so decides correctly whichever
+        way the provider actually bills.
+
+        `seq=None` keeps the old entry-level key readable, so the two records
+        already in the ledger are still found rather than silently orphaned.
         """
-        return f"raw:{container_id}:{entry_path}"
+        if seq is None:
+            return f"raw:{container_id}:{entry_path}"
+        return f"raw:{container_id}:{entry_path}:{seq}"
+
+    @staticmethod
+    def part_is_readable(probe: dict | None) -> bool:
+        """Did this probe return CONTENT, or a censored stand-in for content?
+
+        The single most expensive assumption in this project was that a body
+        with text in it is an unlocked body. LeakRadar answers a locked part
+        with `censored: true` and a masked body, so `if probe.get("text")` is
+        true for a part nobody has paid for. Acting on that meant:
+
+          * the watcher declared locked parts "already unlocked", recorded them
+            as done, stored the MASKED text as evidence, and never unlocked
+            anything - silently, while reporting success;
+          * approve.py printed "FREE - the provider already has this entry
+            unlocked" against all 25 reports, inviting 25 purchases at a point
+            each on the belief they were free.
+
+        The provider states the answer in the response. Read it, do not infer
+        it from the presence of characters.
+        """
+        if not probe:
+            return False
+        if probe.get("censored"):
+            return False
+        return bool(probe.get("text") or probe.get("content"))
 
     @staticmethod
     def _raw_target(event: dict | None) -> tuple[int, str, int] | None:

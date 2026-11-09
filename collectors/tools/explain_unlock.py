@@ -37,6 +37,7 @@ from leakradar.approval_watcher import (  # noqa: E402
     APPROVED_LABEL,
     DEFAULT_LEDGER,
     ApprovalWatcher,
+    external_refs,
     SpendLedger,
 )
 from leakradar.client import LeakRadarClient, LeakRadarError  # noqa: E402
@@ -157,7 +158,7 @@ def main() -> int:
         try:
             from pycti import OpenCTIApiClient
 
-            from leakradar.approval_watcher import label_filter
+            from leakradar.approval_watcher import label_filter_for
 
             octi = OpenCTIApiClient(
                 os.getenv("OPENCTI_URL", "http://opencti:8080"),
@@ -168,7 +169,7 @@ def main() -> int:
             # The same query the watcher runs, so this prints what it will do --
             # not what a similar-looking query would find.
             reports = octi.stix_domain_object.list(
-                filters=label_filter(APPROVED_LABEL), first=args.limit) or []
+                filters=label_filter_for(octi, APPROVED_LABEL), first=args.limit) or []
         except Exception as exc:  # noqa: BLE001
             print(f"ERROR could not ask OpenCTI which reports are approved: {exc}",
                   file=sys.stderr)
@@ -182,8 +183,7 @@ def main() -> int:
         found = []
         for report in reports:
             watcher_event_id = ""
-            for ref in (report.get("externalReferences", {}) or {}).get("edges", []) or []:
-                node = ref.get("node", {})
+            for node in external_refs(report):
                 if node.get("source_name") == "pipeline-event-id":
                     watcher_event_id = str(node.get("external_id") or "")
                     break

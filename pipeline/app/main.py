@@ -19,6 +19,7 @@ import time
 from typing import Any
 
 from .assessment import AssessmentEngine, PolicyError
+from .notify import Notifier
 from .config import PipelineConfig, load_config
 from .dedup import Deduplicator
 from .enrichment import enrich
@@ -114,6 +115,14 @@ class EventProcessor:
                 "assessment policy unusable - every event will read as unknown and be kept",
                 extra={"policy_file": config.assessment_policy_file, "error": str(exc)},
             )
+        # Channels are read from the environment; with none configured this is
+        # a no-op that logs once per event rather than failing.
+        try:
+            self.notifier = Notifier(db=getattr(storage, "_db", None))
+        except Exception as exc:
+            self.notifier = None
+            logger.warning("notifier unavailable", extra={"error": type(exc).__name__})
+
         self._assets_signature = config.assets_signature()
         self._assets_checked = time.time()
         self.stats = {
@@ -195,6 +204,15 @@ class EventProcessor:
         if hasattr(self.storage, 'classify_event'):
             event_dict = self.storage.classify_event(event_dict)
         self.storage.save_event(event_dict)
+
+        # 7b. tell someone, if this is one of the few that warrants it.
+        #
+        # AFTER save_event on purpose: a finding must be recorded before anyone
+        # is told about it, so the link in the message always resolves. And the
+        # notifier swallows its own failures (see notify.py) - a channel being
+        # down must never stop an event from being published.
+        if self.notifier is not None:
+            self.notifier.notify(event_dict)
 
         # 8. publish for the OpenCTI connector
         self.stats["processed"] += 1

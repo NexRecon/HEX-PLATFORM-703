@@ -126,8 +126,17 @@ class ReportingTests(unittest.TestCase):
         self.assertEqual(response.status_code,200)
         import fitz
         pdf=fitz.open(stream=response.data,filetype='pdf')
-        self.assertGreaterEqual(len(pdf),3)
-        self.assertIn('synthetic-secret',''.join(p.get_text() for p in pdf))
+        text=''.join(p.get_text() for p in pdf)
+        # Page count was the old proxy for "long content is not truncated",
+        # and it was asserting >=3. The report layout got denser - one line
+        # per field instead of two - so the same content now lands on two
+        # pages. A page count is not the property worth guarding; the content
+        # being complete is, so that is asserted directly: the secret, and
+        # every one of the 60 repeated detail lines.
+        self.assertGreaterEqual(len(pdf),2)
+        self.assertIn('synthetic-secret',text)
+        self.assertGreaterEqual(text.count('تفاصيل تجريبية كاملة للمراجعة'),60,
+                                'the long evidence body was truncated')
         out=Path(__file__).resolve().parents[2]/'test-artifacts'
         out.mkdir(exist_ok=True)
         (out/'synthetic-province.pdf').write_bytes(response.data)

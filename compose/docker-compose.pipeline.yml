@@ -54,6 +54,26 @@ services:
       - STORE_RAW=${STORE_RAW:-true}
       - ASSETS_FILE=/app/config/assets.json
       - MIN_RISK_TO_PUBLISH=${MIN_RISK_TO_PUBLISH:-0}
+      # --- notifications (app/notify.py) ---------------------------------
+      # These MUST be listed here. `environment:` is an allow-list, not a
+      # passthrough: there is no `env_file`, so a variable absent from this
+      # block does not exist inside the container however carefully it is set
+      # in .env. The notifier was written, tested and declared working while
+      # none of these were here -- it could never have fired. That is the
+      # whole bug class: the unit tests passed because they set os.environ
+      # directly, and nothing tested the seam between .env and the process.
+      #
+      # Every one uses `:-` so a stage without notifications configured still
+      # starts. An unset channel is a notifier that stays quiet, never a
+      # compose file that refuses to interpolate.
+      - NOTIFY_ON=${NOTIFY_ON:-urgent}
+      - NOTIFY_HOURLY_CAP=${NOTIFY_HOURLY_CAP:-12}
+      - NOTIFY_BASE_URL=${NOTIFY_BASE_URL:-http://127.0.0.1:8090}
+      - NOTIFY_DRY_RUN=${NOTIFY_DRY_RUN:-false}
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}
+      - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL:-}
+      - ALERT_WEBHOOK_URL=${ALERT_WEBHOOK_URL:-}
       # How often the service re-reads its asset files and logs its stats.
       # Lower it to make verify_wiring.ps1 finish faster; 60s is fine in use.
       # How often an idle pipeline reports in. Proof of life, nothing more --

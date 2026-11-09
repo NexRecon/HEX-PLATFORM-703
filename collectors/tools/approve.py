@@ -42,6 +42,7 @@ from leakradar.approval_watcher import (  # noqa: E402
     DONE_LABEL,
     DRY_RUN_LABEL,
     ApprovalWatcher,
+    external_refs,
     SpendLedger,
     label_filter,
 )
@@ -62,8 +63,22 @@ def labels_of(entity: dict) -> list[str]:
 
 
 def event_of(entity: dict, events) -> dict | None:
-    for ref in (entity.get("externalReferences", {}) or {}).get("edges", []) or []:
-        node = ref.get("node", {})
+    """Find the pipeline event behind an OpenCTI report.
+
+    externalReferences comes back as a PLAIN LIST here, not as
+    {"edges": [{"node": ...}]}. Assuming the connection shape raised
+    AttributeError: 'list' object has no attribute 'get' and killed the tool
+    before it could approve anything - so this path had never once run against
+    the real response.
+
+    Both shapes are accepted, the same way labels_of() a few lines above
+    already does it. OpenCTI returns one or the other depending on how the
+    field is selected, and a tool that gates spending must not fall over on
+    the difference.
+    """
+    for node in external_refs(entity):
+        if not isinstance(node, dict):
+            continue
         if node.get("source_name") == "pipeline-event-id":
             return events(str(node.get("external_id") or ""))
     return None
@@ -76,7 +91,7 @@ def cost_of(event: dict | None, ledger: SpendLedger, client: LeakRadarClient) ->
     target = ApprovalWatcher._raw_target(event)
     if target:
         container_id, entry_path, seq = target
-        key = ApprovalWatcher._entry_key(container_id, entry_path)
+        key = ApprovalWatcher._entry_key(container_id, entry_path, seq)
         previous = ledger.get(key) or ledger.get(
             str((event.get("meta") or {}).get("leakradar_id") or ""))
         if previous and previous.get("state") in ("committed", "done"):
@@ -86,9 +101,15 @@ def cost_of(event: dict | None, ledger: SpendLedger, client: LeakRadarClient) ->
             probe = client.raw_part(container_id, entry_path, seq)
         except LeakRadarError:
             return "1 POINT - this entry is locked"
-        if probe.get("text") or probe.get("content"):
-            return "FREE - the provider already has this entry unlocked"
-        return "1 POINT - this entry is locked"
+        if ApprovalWatcher.part_is_readable(probe):
+            return "FREE - the provider already serves this exact part"
+        if probe.get("censored"):
+            # This printed FREE against all 25 reports. A censored body has
+            # text in it, so "has text" read as "is unlocked" - and approving
+            # on that reading would have spent a point per report while the
+            # tool said each was free.
+            return "1 POINT - the provider returns this part censored"
+        return "1 POINT - this part is locked"
     run_id, search, _is_email, aim = ApprovalWatcher._unlock_target(event)
     if not run_id or aim == "none":
         return "REFUSED - the watcher cannot aim at one record; nothing is spent"

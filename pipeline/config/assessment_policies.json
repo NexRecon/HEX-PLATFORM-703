@@ -109,6 +109,12 @@
       "why": "أصلنا، لكن الشدة الفنية منخفضة. يُتابَع ولا يُسقَط."
     },
     {
+      "id": "probable-and-known-exploited",
+      "when": { "asset_applicability": ["probable"], "facts": { "kev_listed": true } },
+      "priority": "high",
+      "why": "CISA تدرجها كمستغَلّة فعلياً، والمنتج مرصود لكن الإصدار غير مؤكد. استغلال جارٍ الآن يستحق أعلى من needs_verification، وأقل من urgent لأن الانطباق لم يُثبت — لا نرفع غير المؤكد إلى مؤكد."
+    },
+    {
       "id": "probable-high",
       "when": { "asset_applicability": ["probable"], "technical_severity": ["critical", "high"] },
       "priority": "high",

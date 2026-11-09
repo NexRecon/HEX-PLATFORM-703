@@ -220,6 +220,35 @@ class UnknownIsNeverSilentlyDowngraded(unittest.TestCase):
 
 
 class KnownExploitationRaisesPriority(unittest.TestCase):
+    def test_cvss_8_5_on_a_probable_asset_is_high_not_urgent(self):
+        # CVSS answers how severe exploitation would be; it does not prove
+        # that the installed product/version is affected.  Keep the 8.5 as
+        # technically high while the unconfirmed applicability caps the
+        # operational priority at high.
+        e = event(observables=[Observable(type="cve", value="CVE-2026-8500")],
+                  matched=["CVE-2026-8500"],
+                  meta={"cvss_score": 8.5, "kev_listed": True})
+        a = engine().assess(e)
+        self.assertEqual(a.technical_severity, "high")
+        self.assertEqual(a.asset_applicability, "probable")
+        self.assertEqual(a.handling_priority, "high")
+
+    def test_cvss_8_5_with_our_domain_does_not_prove_affected_version(self):
+        # Domain ownership does not establish vulnerability applicability.
+        e = event(observables=[Observable(type="domain", value="syriantec.com"),
+                               Observable(type="cve", value="CVE-2026-8500")],
+                  matched=["syriantec.com"],
+                  meta={"cvss_score": 8.5, "kev_listed": True})
+        a = engine().assess(e)
+        self.assertEqual(a.technical_severity, "high")
+        self.assertEqual(a.asset_applicability, "probable")
+        self.assertEqual(a.handling_priority, "high")
+
+    def test_cvss_8_5_confirmed_by_independent_assessment_would_be_urgent(self):
+        priority, _ = engine().policy.priority_for(
+            "vulnerability_reference", "high", "confirmed", {"kev_listed": True})
+        self.assertEqual(priority, "urgent")
+
     def test_kev_on_a_confirmed_asset_is_urgent(self):
         e = event(observables=[Observable(type="domain", value="syriantec.com")],
                   matched=["syriantec.com"],

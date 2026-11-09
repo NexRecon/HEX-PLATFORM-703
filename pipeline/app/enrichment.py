@@ -12,6 +12,8 @@ import ipaddress
 import re
 from typing import Any
 
+from .cve_catalog import (FACT_KEYS, aggregate_facts, get_catalog, scoped_facts,
+                          summarize_provenance)
 from .logger import get_logger
 from .schema import CanonicalEvent
 
@@ -122,6 +124,52 @@ def enrich_observable_context(event: CanonicalEvent) -> None:
             event.add_tag("cryptocurrency")
 
 
+def _enrich_cve_facts(event: CanonicalEvent) -> None:
+    """Keep each claim attached to its CVE; event fields are policy aggregates."""
+    cves = sorted({o.value.strip().upper() for o in event.observables if o.type == "cve"})
+    if not cves:
+        return
+    source_mapping = scoped_facts(event.meta, cves)
+    mapping = {}
+    for cve in cves:
+        source = source_mapping[cve]
+        try:
+            facts = dict(get_catalog().facts_for(cve))
+        except Exception as exc:
+            logger.warning("CVE catalog lookup failed",
+                           extra={"cve": cve, "error": type(exc).__name__})
+            facts = {}
+        # A source score never borrows a version or provenance from another score.
+        if "cvss_score" in source:
+            facts.pop("cvss_version", None)
+        facts.update(source)
+        for metric, key in (("cvss", "cvss_score"), ("kev", "kev_listed")):
+            if key in source:
+                facts[f"{metric}_facts_source"] = source.get(
+                    f"{metric}_facts_source", source.get("cve_facts_source") or event.source)
+                facts[f"{metric}_facts_fetched_at"] = source.get(
+                    f"{metric}_facts_fetched_at", source.get("cve_facts_fetched_at") or "unknown")
+        summarize_provenance(facts)
+        if source.get("cve_facts_stale") is True:
+            facts["cve_facts_stale"] = True
+        if facts.get("kev_listed") is True:
+            event.add_tag("known-exploited")
+            event.add_tag("cisa-kev")
+            if facts.get("kev_ransomware_campaign") in (True, "Known", "known"):
+                event.add_tag("kev-ransomware-campaign")
+        else:
+            # Do not retain a catalog's positive-only details after a source override.
+            for key in ("kev_date_added", "kev_due_date", "kev_ransomware_campaign"):
+                facts.pop(key, None)
+        if facts.get("cve_facts_stale"):
+            event.add_tag("cve-facts-stale")
+        mapping[cve] = facts
+    event.meta["cve_facts"] = mapping
+    for key in FACT_KEYS:
+        event.meta.pop(key, None)
+    event.meta.update(aggregate_facts(mapping))
+
+
 def _entropy_like(label: str) -> bool:
     """Crude randomness test: few vowels in a long label."""
     vowels = sum(1 for ch in label if ch in "aeiou")
@@ -166,6 +214,7 @@ def enrich_external(event: CanonicalEvent) -> None:
 ENRICHERS = (
     enrich_keywords,
     enrich_observable_context,
+    _enrich_cve_facts,
     enrich_counts,
     enrich_confidence,
 )

@@ -163,7 +163,8 @@ services:
   redis:
     image: redis:${REDIS_VERSION}
     command: ["redis-server","--save","60","1","--appendonly","no"]
-    mem_limit: 384m
+    # Redis stores the OpenCTI change stream and needs fork headroom for BGSAVE.
+    mem_limit: 1g
     volumes:
       - redis_data:/data
     healthcheck:
