@@ -17,7 +17,9 @@ $ErrorActionPreference = "Continue"
 # the OpenCTI/MISP containers come from other compose files; without this every
 # run warns that they are orphans (never pass --remove-orphans here)
 $env:COMPOSE_IGNORE_ORPHANS = "True"
-$files = @("-f", "docker-compose.yml", "-f", "compose/docker-compose.test.yml")
+# same file list as start.ps1 (SeaweedFS as `minio`), plus the test container
+. (Join-Path $PSScriptRoot "stack-files.ps1")
+$files = (ConvertTo-ComposeArgs (Get-StackFiles "core")) + @("-f", "compose/docker-compose.test.yml")
 
 Write-Host "Unit tests" -ForegroundColor Cyan
 # unit tests are the same whatever the lab's DATA_MODE is

@@ -91,10 +91,13 @@ cd osint-threat-platform
 .\scripts\start.ps1 misp          # + MISP
 .\scripts\start.ps1 sync          # MISP + OpenCTI + the MISP->OpenCTI connector
 .\scripts\start.ps1 wazuh         # Wazuh (stops OpenCTI and MISP first)
+.\scripts\wazuh_up.ps1 -KeepOthers  # Wazuh without stopping OpenCTI and MISP (32 GB host)
 ```
 
-`sync` is the one profile that needs **both** heavy stacks at once, so stop Wazuh
-before running it (`.\scripts\stop.ps1 wazuh`).
+Every stack uses SeaweedFS as its object store (`compose/docker-compose.seaweed-store.yml`,
+added by `scripts\stack-files.ps1`). On a 16 GB host, `sync` is the one profile that needs **both**
+heavy stacks at once, so stop Wazuh before running it (`.\scripts\stop.ps1 wazuh`). The order
+that was tested end to end is in [docs/deployment.md](docs/deployment.md#tested-startup-on-this-workstation-verified-2026-11-11).
 
 After a host reboot only `core` comes back by itself. Details: [docs/deployment.md](docs/deployment.md).
 

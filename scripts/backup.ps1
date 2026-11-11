@@ -92,8 +92,24 @@ try {
 finally {
   if ($running.Count -gt 0) {
     Write-Host "Starting containers again (storage first, then apps) ..." -ForegroundColor Yellow
-    if ($storage.Count -gt 0) { $null = docker start $storage }
-    if ($apps.Count -gt 0)    { $null = docker start $apps }
+    # `docker start` ignores depends_on, and the heavy-stack apps use restart: "no": one that
+    # starts while what it needs is still opening exits and stays down ("Search engine seems
+    # down", an OpenCTI worker with no API). So start in three waves and wait for health between.
+    function Wait-Healthy([string[]]$names) {
+      $deadline = (Get-Date).AddSeconds(180)
+      do {
+        $notReady = @($names | Where-Object { (docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}healthy{{end}}' $_) -ne 'healthy' })
+        if ($notReady.Count -eq 0) { return }
+        Start-Sleep -Seconds 3
+      } while ((Get-Date) -lt $deadline)
+      Write-Host "Not healthy after 180 s: $($notReady -join ', ') - continuing." -ForegroundColor Yellow
+    }
+    $dependents = '^osint-lab-(opencti-worker|opencti-connector-misp|connector-service|misp-publisher|pipeline-service)-1$'
+    $late  = @($apps | Where-Object { $_ -match $dependents })
+    $early = @($apps | Where-Object { $_ -notmatch $dependents })
+    if ($storage.Count -gt 0) { $null = docker start $storage; Wait-Healthy $storage }
+    if ($early.Count -gt 0)   { $null = docker start $early;   Wait-Healthy $early }
+    if ($late.Count -gt 0)    { $null = docker start $late }
   }
 }
 

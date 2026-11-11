@@ -58,7 +58,40 @@ and MISP took port 8443 before NiFi could bind it.
 
 On an existing lab, a change to a template in `elasticsearch/templates/` does not reach an
 index that already exists. Add new fields to the live index with `PUT <index>/_mapping` as
-well, before deploying a flow that writes them.
+well, before deploying a flow that writes them. `python elasticsearch/sync_mappings.py`
+does it (`--dry-run` first): it only adds missing fields, so no data is touched. An index
+restored from an older backup has the same problem: NiFi's `PutElasticsearchJson` gets bulk
+errors and every document with a newer field is rejected.
+
+## Tested startup on this workstation (verified 2026-11-11)
+
+Docker Desktop, 32 GB for the Docker VM. If PowerShell blocks `.ps1` files, run each script
+as `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\<name>.ps1 <args>`
+(that affects only that run), or allow scripts once with
+`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
+
+| Order | Command | Done when |
+|---|---|---|
+| 1 | `.\scripts\start.ps1 sync` | core, OpenCTI (6.2.18, geography build), RabbitMQ, MISP, the publisher and the MISP connector are healthy |
+| 2 | `python nifi/build_flow.py` | 14 processors RUNNING, 21 connections, nothing queued (only needed on a new NiFi volume) |
+| 3 | `python elasticsearch/sync_mappings.py` | every index says `up to date` |
+| 4 | `.\scripts\wazuh_up.ps1 -KeepOthers` | agent 001 `Active` on the manager, dashboard answers on 8444 |
+| 5 | `.\scripts\test.ps1 -E2E` | 140 unit and 20 end-to-end tests pass |
+
+- The object store is SeaweedFS, started from `compose/docker-compose.seaweed-store.yml`
+  (service `minio`, `minio:9000`, volume `osint-lab_minio_data`). `scripts\stack-files.ps1`
+  adds that file to every stack, so `start`, `stop` and `test` always use it. Mixing it with plain
+  `docker compose up` brings back the MinIO image, which can no longer be pulled.
+- `ti`, `sync`, `full` and `leak` also use `compose/docker-compose.geography.yml`: it holds the
+  `osint-opencti:6.2.18-geography-v1` image that `docker-compose.ti.yml` no longer names.
+- On a host with plenty of RAM, `wazuh_up.ps1 -KeepOthers` leaves OpenCTI and MISP running.
+  Measured with core, OpenCTI, MISP and Wazuh together on 32 GB.
+- The MISP connector for OpenCTI 6.2.x needs `MISP_INTERVAL` (minutes). Without it the container
+  imports once and then exits with `TypeError: int() argument must be ... not 'NoneType'`.
+- RabbitMQ must be 3.13 with OpenCTI 6.2.18 (`RABBITMQ_VERSION=3.13-management`). RabbitMQ 4.3 resets
+  OpenCTI's connection (`RabbitMQ seems down`).
+- A MISP event reaches OpenCTI within one connector pass plus the worker's queue. After restoring
+  RabbitMQ data from a backup, the worker may first have to drain old bundles (about 1.5 per second).
 
 ## Ports (host side, bound to 127.0.0.1 only)
 

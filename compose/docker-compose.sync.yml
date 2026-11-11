@@ -30,6 +30,11 @@ services:
       # CONNECTOR_CONFIDENCE_LEVEL and CONNECTOR_UPDATE_EXISTING_DATA are gone:
       # confidence now follows the connector's user in OpenCTI
       - CONNECTOR_DURATION_PERIOD=PT5M
+      # 6.2.x: the connector has no CONNECTOR_DURATION_PERIOD. It reads MISP_INTERVAL
+      # (minutes) and, without it, crashes after its first run with
+      # "TypeError: int() argument must be ... not 'NoneType'" at time.sleep(get_interval()).
+      # 7.x only deprecates MISP_INTERVAL, so both settings stay.
+      - MISP_INTERVAL=5
       - CONNECTOR_LOG_LEVEL=error
       # --- MISP endpoint (internal name; self-signed cert -> no verify) ---
       - MISP_URL=https://misp-core
